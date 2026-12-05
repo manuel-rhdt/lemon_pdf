@@ -36,7 +36,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut page = Page::new();
     page.add_content(&mut context, None, |page_context| {
-        let mut font = BuiltInFont::TimesItalic.font(&mut page_context.pdf_context)?;
+        let mut font = BuiltInFont::TimesItalic.font(page_context.pdf_context)?;
         font.encoding = Some(EncodingEntry::Predefined(
             PredefinedEncoding::WinAnsiEncoding,
         ));

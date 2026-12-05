@@ -138,7 +138,7 @@ fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn starts_with_at(bytes: &[u8], offset: usize, prefix: &str) -> bool {
-    bytes.get(offset..).map_or(false, |rest| rest.starts_with(prefix.as_bytes()))
+    bytes.get(offset..).is_some_and(|rest| rest.starts_with(prefix.as_bytes()))
 }
 
 /// The integers following `/Key` in a dictionary (one for a number, several for an array).
@@ -148,9 +148,9 @@ fn dict_ints(dict: &str, key: &str) -> Vec<u64> {
         .find(&pattern)
         .unwrap_or_else(|| panic!("missing /{} in {}", key, dict))
         + pattern.len();
-    let rest = dict[start..].trim_start_matches(|c| c == '[' || c == ' ');
+    let rest = dict[start..].trim_start_matches(['[', ' ']);
     let mut values = Vec::new();
-    for token in rest.split(|c: char| c == ' ' || c == '\n') {
+    for token in rest.split([' ', '\n']) {
         match token.parse() {
             Ok(value) => values.push(value),
             Err(_) => break,

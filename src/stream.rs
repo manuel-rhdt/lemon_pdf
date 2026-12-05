@@ -20,7 +20,7 @@
 //! `IndirectObject`, but not `PdfFormat`, and are referred to with `IndirectReference<Stream<D>>`.
 
 use std::fmt;
-use std::io::{BufWriter, Cursor, Error, ErrorKind, Result, Write};
+use std::io::{BufWriter, Cursor, Error, Result, Write};
 
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -84,7 +84,7 @@ impl StreamEncoder {
             StreamEncoderType::Deflate(enc) => {
                 let encoder = enc
                     .into_inner()
-                    .map_err(|err| Error::new(ErrorKind::Other, err.to_string()))?;
+                    .map_err(|err| Error::other(err.to_string()))?;
                 (encoder.finish()?.into_inner(), Some(Filter::FlateDecode))
             }
         })

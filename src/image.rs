@@ -151,7 +151,7 @@ impl fmt::Debug for Image {
 /// The number of bytes of uncompressed samples (every row padded to whole bytes).
 fn data_length(width: u32, height: u32, components: u32, bits_per_component: u32) -> usize {
     let row_bits = width as usize * components as usize * bits_per_component as usize;
-    (row_bits + 7) / 8 * height as usize
+    row_bits.div_ceil(8) * height as usize
 }
 
 fn check_length(expected: usize, actual: usize) -> std::result::Result<(), ImageError> {
@@ -717,7 +717,7 @@ fn parse_png(bytes: &[u8]) -> std::result::Result<PngInfo, ImageError> {
     };
 
     // inflate once to check that the data has the size the header promises
-    let row = (u64::from(width) * components as u64 * u64::from(depth) + 7) / 8 + 1;
+    let row = (u64::from(width) * components as u64 * u64::from(depth)).div_ceil(8) + 1;
     let expected = row * u64::from(height);
     let mut decoder = flate2::read::ZlibDecoder::new(idat.as_slice()).take(expected + 1);
     let actual = std::io::copy(&mut decoder, &mut std::io::sink())
@@ -784,7 +784,7 @@ fn parse_jpeg(bytes: &[u8]) -> std::result::Result<JpegInfo, ImageError> {
             .ok_or_else(|| truncated.clone())?;
         match marker {
             // baseline, extended sequential and progressive Huffman coding
-            0xC0 | 0xC1 | 0xC2 => {
+            0xC0..=0xC2 => {
                 if segment.len() < 6 {
                     return Err(ImageError::InvalidJpeg("frame header too short"));
                 }

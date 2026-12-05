@@ -30,6 +30,9 @@
 //! color is not supported).
 //!
 //! [`ShadingPattern`]: crate::shading::ShadingPattern
+//! [`Gray`]: crate::shading::Gray
+//! [`Rgb`]: crate::shading::Rgb
+//! [`Cmyk`]: crate::shading::Cmyk
 
 use std::fmt;
 use std::io::Error;

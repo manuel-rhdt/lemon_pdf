@@ -16,4 +16,52 @@
 
 # Lemon PDF Writer 🍋
 
-A Rust library for easy creation of PDF documents.
+A low-level, typed writer for PDF documents. `lemon_pdf` streams objects to any
+`std::io::Write` and keeps the cross-reference table, page tree and resource
+dictionaries consistent for you. It does **not** do layout, text shaping or font
+parsing, and it does not subset fonts: you bring the font program (see
+[Fonts](#fonts)).
+
+Covered: pages and content streams, the 14 standard fonts, Type 0 / CIDFont
+structures, images (soft masks, ICC-based colour), axial, radial and mesh
+shadings, tiling patterns, annotations and destinations, outlines, page labels,
+tagged-PDF structure trees, XMP metadata and output intents.
+
+```rust
+use lemon_pdf::pagetree::Page;
+use lemon_pdf::{DocumentContext, Version};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut buffer = Vec::new();
+    let mut context = DocumentContext::with_writer(&mut buffer, Version::Pdf1_7)?;
+    let mut page = Page::new();
+    page.add_content(&mut context, None, |_page| Ok(()))?;
+    context.add_page(page)?;
+    context.finish()?;
+    assert!(buffer.starts_with(b"%PDF-1.7"));
+    Ok(())
+}
+```
+
+See `examples/` for text, graphics, shadings and soft masks.
+
+## Fonts
+
+The standard 14 fonts need no embedding. For anything else the crate provides the
+PDF structures (`FontDescriptor`, `CIDFont`, `CompositeFont`, `Widths`,
+`ToUnicodeCMap`, `FontFile2`/`FontFile3` streams, `CIDSet`), while parsing,
+subsetting and measuring the font is left to the caller.
+
+## PDF/A
+
+`lemon_pdf` provides building blocks for PDF/A (XMP metadata, output intents
+with an embedded sRGB profile, `CIDSet`, annotation flags, switching off object
+streams for PDF/A-1) but does **not** check that a document conforms:
+conformance depends on what the caller writes (embedded fonts, no transparency
+in PDF/A-1, colour spaces, ...). Validate the output with
+[veraPDF](https://verapdf.org).
+
+## Licence
+
+Apache-2.0. The Adobe Font Metrics and glyph lists in `resources/` are covered
+by their own terms, see the files in that directory.

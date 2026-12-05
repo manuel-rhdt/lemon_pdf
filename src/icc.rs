@@ -86,7 +86,7 @@ fn assemble(version: u32, tags: Vec<Tag>) -> Vec<u8> {
         body.extend(&tag.data);
         // the data of every tag starts at a multiple of 4 bytes
         let padding = (4 - body.len() % 4) % 4;
-        body.extend(std::iter::repeat(0u8).take(padding));
+        body.extend(std::iter::repeat_n(0u8, padding));
     }
     debug_assert_eq!(table.len(), 12 * tag_count);
 

@@ -2,7 +2,13 @@
 name = "lemon_pdf_derive"
 version = "0.1.0"
 authors = ["Manuel Reinhardt <manuel.rhdt@gmail.com>"]
-edition = "2018"
+edition = "2021"
+description = "Derive macros for the lemon_pdf crate. Not meant to be used on its own."
+license = "Apache-2.0"
+repository = "https://github.com/manuel-rhdt/lemon_pdf"
+readme = "README.md"
+keywords = ["pdf", "derive", "proc-macro"]
+categories = ["development-tools::procedural-macro-helpers"]
 
 [lib]
 proc-macro = true
