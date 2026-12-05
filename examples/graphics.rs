@@ -21,7 +21,6 @@ use std::io::BufWriter;
 use lemon_pdf::graphics_state::{BlendMode, FillRule, LineCap, LineJoin};
 use lemon_pdf::image::Image;
 use lemon_pdf::pagetree::Page;
-use lemon_pdf::stream::StreamFilter;
 use lemon_pdf::content::{ColorOperand, PageContext};
 use lemon_pdf::resources::XObjectKey;
 use lemon_pdf::{DocumentContext, Matrix, Pt, Version};
@@ -63,7 +62,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let image = context.write_image(Image::from_rgba8(64, 64, &fading_disc(64))?)?;
 
     let mut page = Page::new();
-    page.add_content(&mut context, Some(StreamFilter::Deflate), |c| {
+    page.add_content(&mut context, |c| {
         // a striped background shows the transparency
         for i in 0..12 {
             c.content.set_fill_color(ColorOperand::Gray(if i % 2 == 0 { 0.85 } else { 0.6 }))?;

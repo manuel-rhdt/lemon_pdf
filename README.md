@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut buffer = Vec::new();
     let mut context = DocumentContext::with_writer(&mut buffer, Version::Pdf1_7)?;
     let mut page = Page::new();
-    page.add_content(&mut context, None, |_page| Ok(()))?;
+    page.add_content(&mut context, |_page| Ok(()))?;
     context.add_page(page)?;
     context.finish()?;
     assert!(buffer.starts_with(b"%PDF-1.7"));

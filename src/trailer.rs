@@ -17,7 +17,6 @@ use std::io::{Result, Write};
 use crate as lemon_pdf;
 use crate::document::{DocumentCatalog, DocumentContext, DocumentInfo};
 use crate::object::{Formatter, IndirectObject, IndirectReference, PdfFormat};
-use crate::stream::Stream;
 use lemon_pdf_derive::{PdfDictionary, PdfFormat};
 
 #[derive(Debug, Clone)]
@@ -107,7 +106,7 @@ impl Trailer {
             trailer: self.dictionary(num as usize + 1, hash),
             w: [1, width, 2],
         };
-        let stream = Stream::deflated(dict, &data)?;
+        let stream = context.encoded_stream(dict, &data)?;
 
         writeln!(context.output, "{} 0 obj", num)?;
         let mut formatter = Formatter {

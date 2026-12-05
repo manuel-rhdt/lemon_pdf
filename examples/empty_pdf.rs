@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut context = DocumentContext::with_writer(&mut file, Version::Pdf1_7)?;
 
     let mut page = Page::new();
-    page.add_content(&mut context, None, |page_context| {
+    page.add_content(&mut context, |page_context| {
         let mut font = BuiltInFont::TimesItalic.font(page_context.pdf_context)?;
         font.encoding = Some(EncodingEntry::Predefined(
             PredefinedEncoding::WinAnsiEncoding,

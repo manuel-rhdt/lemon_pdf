@@ -152,6 +152,10 @@ pub enum Choice {
 pub struct WriteOptions {
     /// Store small objects in object streams and write a cross-reference stream.
     pub object_streams: Choice,
+    /// Compress the streams (content streams, images, ICC profiles, object streams, ...) with Flate.
+    /// `Auto` does. Data that is given already encoded (the data of a JPEG or PNG file) is copied
+    /// as it is, whatever this says.
+    pub compress_streams: Choice,
 }
 
 impl Choice {
@@ -169,6 +173,7 @@ impl Choice {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) struct Resolved {
     pub object_streams: bool,
+    pub compress_streams: bool,
 }
 
 impl WriteOptions {
@@ -178,8 +183,18 @@ impl WriteOptions {
         self
     }
 
+    /// Sets whether the streams are compressed.
+    pub fn with_compression(mut self, choice: Choice) -> Self {
+        self.compress_streams = choice;
+        self
+    }
+
     pub(crate) fn resolve(&self, version: Version, pdfa: Option<PdfAPart>) -> Result<Resolved, ConformanceError> {
-        Ok(Resolved { object_streams: self.object_streams.resolve(Feature::ObjectStreams, version, pdfa)? })
+        Ok(Resolved {
+            object_streams: self.object_streams.resolve(Feature::ObjectStreams, version, pdfa)?,
+            // nothing that is supported forbids it
+            compress_streams: self.compress_streams != Choice::Off,
+        })
     }
 }
 
@@ -220,6 +235,20 @@ impl<'a> DocumentContext<'a> {
     /// Whether the objects are stored in object streams (with a cross-reference stream).
     pub fn object_streams(&self) -> bool {
         self.resolved.object_streams
+    }
+
+    /// The filter that the streams of the document are written with: what the streams do not have
+    /// a reason to be written differently get (`None` is without compression).
+    pub fn stream_filter(&self) -> Option<crate::stream::StreamFilter> {
+        self.resolved.compress_streams.then_some(crate::stream::StreamFilter::Deflate)
+    }
+
+    /// A stream of `bytes`, compressed if the document compresses its streams.
+    pub fn encoded_stream<D>(&self, dict: D, bytes: &[u8]) -> std::io::Result<crate::stream::Stream<D>> {
+        match self.stream_filter() {
+            Some(_) => crate::stream::Stream::deflated(dict, bytes),
+            None => Ok(crate::stream::Stream::new(dict, bytes.to_vec())),
+        }
     }
 
     /// Fails if the version of the file or the PDF/A part of the document does not allow `feature`.
@@ -364,6 +393,12 @@ impl<V: PdfVersion, S: Standard> OutputProfile<V, S> {
         self
     }
 
+    /// Does not compress the streams, which makes the file readable in a text editor and bigger.
+    pub fn without_compression(mut self) -> Self {
+        self.options.compress_streams = Choice::Off;
+        self
+    }
+
     /// Writes the document to `writer`.
     pub fn build<'a, W: std::io::Write + 'a>(self, writer: W) -> std::io::Result<DocumentContext<'a>> {
         let mut context = DocumentContext::with_writer(writer, V::VERSION)?;
@@ -443,10 +478,10 @@ mod tests {
     fn auto_follows_the_document_and_explicit_choices_are_checked() {
         let mut context = context(Version::Pdf1_7);
         assert!(context.object_streams());
-        context.set_options(WriteOptions { object_streams: Choice::Off }).unwrap();
+        context.set_options(WriteOptions::default().with_object_streams(Choice::Off)).unwrap();
         assert!(!context.object_streams());
         // an explicit `On` that the part does not allow is refused, and nothing changes
-        context.set_options(WriteOptions { object_streams: Choice::On }).unwrap();
+        context.set_options(WriteOptions::default().with_object_streams(Choice::On)).unwrap();
         let before = context.options();
         assert!(context.set_pdfa(PdfAPart::Part1).is_err());
         assert_eq!(context.pdfa(), None);
@@ -456,7 +491,7 @@ mod tests {
         let mut context = self::context(Version::Pdf1_7);
         context.set_pdfa(PdfAPart::Part1).unwrap();
         assert!(matches!(
-            error(context.set_options(WriteOptions { object_streams: Choice::On })),
+            error(context.set_options(WriteOptions::default().with_object_streams(Choice::On))),
             ConformanceError::PdfA { feature: Feature::ObjectStreams, .. }
         ));
         assert!(!context.object_streams());

@@ -148,7 +148,18 @@ impl<'a> DocumentContext<'a> {
     /// Writes a mesh shading to the document. The returned shading can be added to any number
     /// of pages with `PageContext::add_shading` and used in shading patterns.
     pub fn write_mesh_shading(&mut self, mesh: &impl Mesh) -> Result<Shading, Error> {
+        // the mesh makes a compressed stream; without compression it is unpacked again
         let stream = mesh.to_stream()?;
+        let stream = if self.stream_filter().is_some() {
+            stream
+        } else {
+            match stream {
+                MeshShading::FreeForm(stream) => MeshShading::FreeForm(stream.inflated()?),
+                MeshShading::Lattice(stream) => MeshShading::Lattice(stream.inflated()?),
+                MeshShading::Coons(stream) => MeshShading::Coons(stream.inflated()?),
+                MeshShading::Tensor(stream) => MeshShading::Tensor(stream.inflated()?),
+            }
+        };
         Ok(Shading::Mesh(self.write_object(stream)?))
     }
 }

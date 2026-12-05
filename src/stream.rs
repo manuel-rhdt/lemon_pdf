@@ -20,7 +20,7 @@
 //! `IndirectObject`, but not `PdfFormat`, and are referred to with `IndirectReference<Stream<D>>`.
 
 use std::fmt;
-use std::io::{BufWriter, Cursor, Error, Result, Write};
+use std::io::{BufWriter, Cursor, Error, Read, Result, Write};
 
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -134,6 +134,17 @@ impl<D> Stream<D> {
             filter: Some(Filter::FlateDecode),
             bytes: encoder.finish()?,
         })
+    }
+
+    /// The stream with its data decompressed, if it is compressed with Flate (and the stream as it
+    /// is otherwise).
+    pub(crate) fn inflated(self) -> Result<Self> {
+        if self.filter != Some(Filter::FlateDecode) {
+            return Ok(self);
+        }
+        let mut bytes = Vec::new();
+        flate2::read::ZlibDecoder::new(&self.bytes[..]).read_to_end(&mut bytes)?;
+        Ok(Stream { dict: self.dict, filter: None, bytes })
     }
 
     /// A stream with data that is already encoded with `filter`, like a JPEG file

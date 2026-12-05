@@ -368,7 +368,8 @@ pub struct PageContext<'a, 'doc> {
 }
 
 impl<'a, 'doc> PageContext<'a, 'doc> {
-    pub(crate) fn new(pdf_context: &'a mut DocumentContext<'doc>, filter: Option<StreamFilter>) -> Self {
+    pub(crate) fn new(pdf_context: &'a mut DocumentContext<'doc>) -> Self {
+        let filter = pdf_context.stream_filter();
         PageContext { content: ContentWriter::new(filter), resources: Resources::new(), pdf_context }
     }
 
@@ -396,10 +397,9 @@ impl<'doc> DocumentContext<'doc> {
         x_step: Pt,
         y_step: Pt,
         matrix: Matrix,
-        stream_filter: Option<StreamFilter>,
         content: impl FnOnce(&mut PageContext<'_, 'doc>) -> Result<()>,
     ) -> Result<IndirectReference<TilingPattern>> {
-        let mut context = PageContext::new(self, stream_filter);
+        let mut context = PageContext::new(self);
         content(&mut context)?;
         let PageContext { content, resources, .. } = context;
         let dict = TilingPatternDict {
@@ -422,13 +422,12 @@ impl<'doc> DocumentContext<'doc> {
         &mut self,
         bbox: [Pt; 4],
         group: Option<TransparencyGroup>,
-        stream_filter: Option<StreamFilter>,
         content: impl FnOnce(&mut PageContext<'_, 'doc>) -> Result<()>,
     ) -> Result<IndirectReference<FormXObject>> {
         if group.is_some() {
             self.require(crate::conformance::Feature::Transparency)?;
         }
-        let mut context = PageContext::new(self, stream_filter);
+        let mut context = PageContext::new(self);
         content(&mut context)?;
         let PageContext { content, resources, .. } = context;
         let dict = FormDict {

@@ -340,7 +340,7 @@ impl<'a> DocumentContext<'a> {
         };
         let mut data = header.into_bytes();
         data.extend_from_slice(&body);
-        let stream = Stream::deflated(dict, &data)?;
+        let stream = self.encoded_stream(dict, &data)?;
 
         let stream_ref = self.write_object(stream)?;
         for (index, (num, _)) in objects.iter().enumerate() {
@@ -493,47 +493,40 @@ impl<'a> DocumentContext<'a> {
 
     /// Writes an ICC profile as a stream and returns the reference, to make a colour space of it
     /// (`IccBasedColorSpace`) or an output intent. `components` is the number of colour
-    /// components of the profile (3 for RGB), `filter` compresses it.
+    /// components of the profile (3 for RGB). It is compressed if the document compresses streams.
     pub fn write_icc_profile(
         &mut self,
         profile: Vec<u8>,
         components: i64,
-        filter: Option<crate::stream::StreamFilter>,
     ) -> Result<IndirectReference<Stream<IccProfileDict>>, Error> {
         let dict = IccProfileDict { n: components };
-        let stream = match filter {
-            Some(_) => Stream::deflated(dict, &profile)?,
-            None => Stream::new(dict, profile),
-        };
+        let stream = self.encoded_stream(dict, &profile)?;
         self.write_object(stream)
     }
 
     /// The colour space of an ICC profile that the document writes once, whatever the number of
     /// pages that use it: the first call with a `key` writes the profile that `profile` makes, the
-    /// next ones give the same space. `components` and `filter` are as for `write_icc_profile`.
+    /// next ones give the same space. `components` is as for `write_icc_profile`.
     pub fn icc_color_space(
         &mut self,
         key: &str,
         profile: impl FnOnce() -> Vec<u8>,
         components: i64,
-        filter: Option<crate::stream::StreamFilter>,
     ) -> Result<crate::color_space::IccBasedColorSpace, Error> {
         if let Some(reference) = self.icc_profiles.get(key) {
             return Ok(crate::color_space::IccBasedColorSpace(*reference));
         }
-        let reference = self.write_icc_profile(profile(), components, filter)?;
+        let reference = self.write_icc_profile(profile(), components)?;
         self.icc_profiles.insert(key.to_owned(), reference);
         Ok(crate::color_space::IccBasedColorSpace(reference))
     }
 
     /// Adds an output intent (`/OutputIntents` of the catalog) with an embedded ICC profile.
-    /// `filter` compresses the profile.
     pub fn add_output_intent(
         &mut self,
         intent: OutputIntentDesc,
-        filter: Option<crate::stream::StreamFilter>,
     ) -> Result<(), Error> {
-        let profile = self.write_icc_profile(intent.profile, intent.components, filter)?;
+        let profile = self.write_icc_profile(intent.profile, intent.components)?;
         let output_intent = self.write_object(OutputIntent {
             subtype: intent.subtype,
             output_condition_identifier: TextString(intent.output_condition_identifier),

@@ -22,7 +22,6 @@ use std::io::BufWriter;
 use lemon_pdf::mesh::{CoonsMesh, FreeFormMesh, LatticeMesh, Patch, TensorMesh, Vertex};
 use lemon_pdf::pagetree::Page;
 use lemon_pdf::shading::{Point, Rgb};
-use lemon_pdf::stream::StreamFilter;
 use lemon_pdf::{DocumentContext, Version};
 
 const RED: Rgb = Rgb(0.9, 0.2, 0.2);
@@ -104,7 +103,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ];
 
     let mut page = Page::new();
-    page.add_content(&mut context, Some(StreamFilter::Deflate), |c| {
+    page.add_content(&mut context, |c| {
         for shading in shadings {
             let key = c.resources.add_shading(shading);
             c.content.paint_shading(&key)?;

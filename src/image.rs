@@ -501,7 +501,7 @@ impl<'a> DocumentContext<'a> {
                     bits_per_component: 8,
                     interpolate: image.interpolate,
                 };
-                Some(self.write_object(Stream::deflated(dict, alpha)?)?)
+                Some(self.write_object(self.encoded_stream(dict, alpha)?)?)
             }
             None => None,
         };
@@ -545,7 +545,7 @@ impl<'a> DocumentContext<'a> {
             soft_mask,
         };
         let stream = match image.data {
-            ImageData::Raw(samples) => Stream::deflated(dict, &samples)?,
+            ImageData::Raw(samples) => self.encoded_stream(dict, &samples)?,
             ImageData::Jpeg(jpeg) => Stream::with_encoded_data(dict, Filter::DCTDecode, jpeg),
             ImageData::Png(idat) => Stream::with_encoded_data(dict, Filter::FlateDecode, idat),
         };
