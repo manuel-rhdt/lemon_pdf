@@ -1,10 +1,12 @@
 use inflector::cases::pascalcase::to_pascal_case;
 use proc_macro2::TokenStream;
 use quote::quote;
+use syn::parse::{Parse, ParseStream};
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
 use syn::{
-    Attribute, Data, DataEnum, DataStruct, DeriveInput, Fields, FieldsNamed, FieldsUnnamed,
-    GenericParam, Ident, Lit, Meta, MetaList, MetaNameValue, NestedMeta, Path, Type, TypeParam,
-    TypePath, Variant,
+    parse_quote, Attribute, Data, DataEnum, DataStruct, DeriveInput, Error, Fields, FieldsNamed,
+    FieldsUnnamed, Ident, Lit, LitBool, LitStr, Path, Result, Token, Type, TypePath,
 };
 
 /// Derives `PdfFormat`: the type is written as a direct object.
@@ -44,15 +46,29 @@ use syn::{
     attributes(rename, skip_if, omit_type, constant, flatten, indirect_variants, array)
 )]
 pub fn pdf_format_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    let ast: DeriveInput = syn::parse2(TokenStream::from(input)).unwrap();
-    match &ast.data {
+    expand(input, expand_pdf_format)
+}
+
+/// Parses the input, expands it, and turns an error into a compile error at its span.
+fn expand(
+    input: proc_macro::TokenStream,
+    expand: fn(&DeriveInput) -> Result<TokenStream>,
+) -> proc_macro::TokenStream {
+    syn::parse::<DeriveInput>(input)
+        .and_then(|ast| expand(&ast))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+fn expand_pdf_format(ast: &DeriveInput) -> Result<TokenStream> {
+    Ok(match &ast.data {
         Data::Struct(DataStruct {
             fields: Fields::Named(fields),
             ..
         }) => {
-            let dictionary = impl_pdf_dictionary(&ast, fields);
+            let dictionary = impl_pdf_dictionary(ast, fields)?;
             let format = impl_header(
-                &ast,
+                ast,
                 quote!(lemon_pdf::PdfFormat),
                 quote!(lemon_pdf::PdfFormat),
             );
@@ -71,15 +87,18 @@ pub fn pdf_format_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStr
             ..
         }) if unnamed.len() == 1 => {
             let format = impl_header(
-                &ast,
+                ast,
                 quote!(lemon_pdf::PdfFormat),
                 quote!(lemon_pdf::PdfFormat),
             );
-            let attr = parse_attributes(&ast.attrs);
+            let attr = parse_attributes(&ast.attrs)?;
             if attr.array {
-                let name = attr
-                    .rename
-                    .expect("#[array] needs the name of the array: `#[rename(\"Name\")]`");
+                let name = attr.rename.ok_or_else(|| {
+                    Error::new(
+                        ast.ident.span(),
+                        "#[array] needs the name of the array: `#[rename(\"Name\")]`",
+                    )
+                })?;
                 quote! {
                     #format {
                         fn write(&self, f: &mut lemon_pdf::object::Formatter) -> std::io::Result<()> {
@@ -100,13 +119,15 @@ pub fn pdf_format_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStr
                 }
             }
         }
-        Data::Enum(data) => impl_enum_pdf_format(&ast, data),
-        _ => panic!(
-            "#[derive(PdfFormat)] can only be applied to structs with named fields, newtype \
-             structs and enums"
-        ),
-    }
-    .into()
+        Data::Enum(data) => impl_enum_pdf_format(ast, data)?,
+        _ => {
+            return Err(Error::new(
+                ast.ident.span(),
+                "#[derive(PdfFormat)] can only be applied to structs with named fields, newtype \
+                 structs and enums",
+            ))
+        }
+    })
 }
 
 /// Derives `PdfDictionary` for a struct with named fields: the entries of a dictionary that is
@@ -117,14 +138,16 @@ pub fn pdf_format_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStr
     attributes(rename, skip_if, omit_type, constant, flatten)
 )]
 pub fn pdf_dictionary_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    let ast: DeriveInput = syn::parse2(TokenStream::from(input)).unwrap();
-    match &ast.data {
+    expand(input, |ast| match &ast.data {
         Data::Struct(DataStruct {
             fields: Fields::Named(fields),
             ..
-        }) => impl_pdf_dictionary(&ast, fields).into(),
-        _ => panic!("#[derive(PdfDictionary)] can only be applied to structs with named fields"),
-    }
+        }) => impl_pdf_dictionary(ast, fields),
+        _ => Err(Error::new(
+            ast.ident.span(),
+            "#[derive(PdfDictionary)] can only be applied to structs with named fields",
+        )),
+    })
 }
 
 /// Derives `IndirectObject` for an enum whose variants have one field each, all of them
@@ -132,20 +155,31 @@ pub fn pdf_dictionary_derive(input: proc_macro::TokenStream) -> proc_macro::Toke
 /// XObjects; enums of direct objects derive `PdfFormat` instead. Takes `#[indirect_variants]`.
 #[proc_macro_derive(IndirectObject, attributes(indirect_variants))]
 pub fn indirect_object_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    let ast: DeriveInput = syn::parse2(TokenStream::from(input)).unwrap();
+    expand(input, expand_indirect_object)
+}
+
+fn expand_indirect_object(ast: &DeriveInput) -> Result<TokenStream> {
     let data = match &ast.data {
         Data::Enum(data) => data,
-        _ => panic!("#[derive(IndirectObject)] can only be applied to enums"),
+        _ => {
+            return Err(Error::new(
+                ast.ident.span(),
+                "#[derive(IndirectObject)] can only be applied to enums",
+            ))
+        }
     };
     if !ast.generics.params.is_empty() {
-        panic!("#[derive(IndirectObject)] does not support generic enums");
+        return Err(Error::new(
+            ast.generics.span(),
+            "#[derive(IndirectObject)] does not support generic enums",
+        ));
     }
     let name = &ast.ident;
-    let variants = single_field_variants(name, data, "IndirectObject");
+    let variants = single_field_variants(name, data, "IndirectObject")?;
     let types: Vec<&Type> = variants.iter().map(|(_, ty)| *ty).collect();
-    let first = types
-        .first()
-        .expect("#[derive(IndirectObject)] needs at least one variant");
+    let first = types.first().ok_or_else(|| {
+        Error::new(name.span(), "#[derive(IndirectObject)] needs at least one variant")
+    })?;
     let arms = variants.iter().map(|(ident, _)| {
         quote! { #name::#ident(value) => lemon_pdf::object::IndirectObject::write_indirect(value, f) }
     });
@@ -153,7 +187,7 @@ pub fn indirect_object_derive(input: proc_macro::TokenStream) -> proc_macro::Tok
         "the variants of `{}` must either all be streams or all be direct objects",
         name
     );
-    let conversions = reference_conversions(&ast, &variants);
+    let conversions = reference_conversions(ast, &variants)?;
     let assertions = types.iter().map(|ty| {
         quote! {
             assert!(
@@ -163,7 +197,7 @@ pub fn indirect_object_derive(input: proc_macro::TokenStream) -> proc_macro::Tok
             );
         }
     });
-    quote! {
+    Ok(quote! {
         impl lemon_pdf::object::IndirectObject for #name {
             const IS_STREAM: bool = <#first as lemon_pdf::object::IndirectObject>::IS_STREAM;
 
@@ -179,29 +213,18 @@ pub fn indirect_object_derive(input: proc_macro::TokenStream) -> proc_macro::Tok
         };
 
         #conversions
-    }
-    .into()
+    })
 }
 
-/// `impl<T: bound> trait_path for Name<T>`
+/// `impl<T: bound> trait_path for Name<T>`: every type parameter gets the bound.
 fn impl_header(ast: &DeriveInput, trait_path: TokenStream, bound: TokenStream) -> TokenStream {
     let name = &ast.ident;
-    let generics: Vec<&Ident> = ast
-        .generics
-        .params
-        .iter()
-        .filter_map(|param| match param {
-            GenericParam::Type(TypeParam { ident, .. }) => Some(ident),
-            _ => None,
-        })
-        .collect();
-    if generics.is_empty() {
-        quote! { impl #trait_path for #name }
-    } else {
-        let params = generics.clone();
-        let bounds = generics.iter().map(|_| bound.clone());
-        quote! { impl<#(#params: #bounds),*> #trait_path for #name<#(#generics),*> }
+    let mut generics = ast.generics.clone();
+    for param in generics.type_params_mut() {
+        param.bounds.push(parse_quote!(#bound));
     }
+    let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
+    quote! { impl #impl_generics #trait_path for #name #type_generics #where_clause }
 }
 
 fn is_option(ty: &Type) -> bool {
@@ -209,17 +232,17 @@ fn is_option(ty: &Type) -> bool {
         Type::Path(TypePath { qself: None, path }) => path
             .segments
             .last()
-            .map_or(false, |segment| segment.value().ident == "Option"),
+            .is_some_and(|segment| segment.ident == "Option"),
         _ => false,
     }
 }
 
-fn impl_pdf_dictionary(ast: &DeriveInput, fields: &FieldsNamed) -> TokenStream {
+fn impl_pdf_dictionary(ast: &DeriveInput, fields: &FieldsNamed) -> Result<TokenStream> {
     let name = &ast.ident;
-    let attr = parse_attributes(&ast.attrs);
+    let attr = parse_attributes(&ast.attrs)?;
 
-    let entries = fields.named.iter().map(|field| {
-        let field_attr = parse_attributes(&field.attrs);
+    let entries = fields.named.iter().map(|field| -> Result<TokenStream> {
+        let field_attr = parse_attributes(&field.attrs)?;
         let ident = field.ident.as_ref().unwrap();
         let key = field_attr
             .rename
@@ -236,15 +259,16 @@ fn impl_pdf_dictionary(ast: &DeriveInput, fields: &FieldsNamed) -> TokenStream {
         } else {
             quote! { f = f.key_value(#key, &self.#ident); }
         };
-        match field_attr.skip_if {
+        Ok(match field_attr.skip_if {
             Some(skip_if) => quote! {
                 if !#skip_if(&self.#ident) {
                     #entry
                 }
             },
             None => entry,
-        }
+        })
     });
+    let entries = entries.collect::<Result<Vec<_>>>()?;
 
     let type_key = if attr.omit_type {
         quote! {}
@@ -269,7 +293,7 @@ fn impl_pdf_dictionary(ast: &DeriveInput, fields: &FieldsNamed) -> TokenStream {
         quote!(lemon_pdf::object::PdfDictionary),
         quote!(lemon_pdf::PdfFormat),
     );
-    quote! {
+    Ok(quote! {
         #header {
             #[allow(unused_mut)]
             fn write_entries<'a, 'b>(
@@ -282,7 +306,7 @@ fn impl_pdf_dictionary(ast: &DeriveInput, fields: &FieldsNamed) -> TokenStream {
                 f
             }
         }
-    }
+    })
 }
 
 /// The variants (name and the type of the field) of an enum whose variants all have exactly one
@@ -291,29 +315,35 @@ fn single_field_variants<'a>(
     name: &Ident,
     data: &'a DataEnum,
     derive: &str,
-) -> Vec<(&'a Ident, &'a Type)> {
+) -> Result<Vec<(&'a Ident, &'a Type)>> {
     data.variants
         .iter()
-        .map(|Variant { ident, fields, .. }| match fields {
+        .map(|variant| match &variant.fields {
             Fields::Unnamed(FieldsUnnamed { unnamed, .. }) if unnamed.len() == 1 => {
-                (ident, &unnamed.first().unwrap().value().ty)
+                Ok((&variant.ident, &unnamed.first().unwrap().ty))
             }
-            _ => panic!(
-                "#[derive({})]: the variant `{}::{}` must have exactly one unnamed field",
-                derive, name, ident
-            ),
+            _ => Err(Error::new(
+                variant.span(),
+                format!(
+                    "#[derive({})]: the variant `{}::{}` must have exactly one unnamed field",
+                    derive, name, variant.ident
+                ),
+            )),
         })
         .collect()
 }
 
 /// `From<IndirectReference<Variant>> for IndirectReference<Enum>` for every variant, if the enum
 /// has the `#[indirect_variants]` attribute.
-fn reference_conversions(ast: &DeriveInput, variants: &[(&Ident, &Type)]) -> TokenStream {
-    if !parse_attributes(&ast.attrs).indirect_variants {
-        return quote! {};
+fn reference_conversions(ast: &DeriveInput, variants: &[(&Ident, &Type)]) -> Result<TokenStream> {
+    if !parse_attributes(&ast.attrs)?.indirect_variants {
+        return Ok(quote! {});
     }
     if !ast.generics.params.is_empty() {
-        panic!("#[indirect_variants] does not support generic enums");
+        return Err(Error::new(
+            ast.generics.span(),
+            "#[indirect_variants] does not support generic enums",
+        ));
     }
     let name = &ast.ident;
     let conversions = variants.iter().map(|(_, ty)| {
@@ -327,46 +357,51 @@ fn reference_conversions(ast: &DeriveInput, variants: &[(&Ident, &Type)]) -> Tok
             }
         }
     });
-    quote! { #(#conversions)* }
+    Ok(quote! { #(#conversions)* })
 }
 
-fn impl_enum_pdf_format(ast: &DeriveInput, data: &DataEnum) -> TokenStream {
+fn impl_enum_pdf_format(ast: &DeriveInput, data: &DataEnum) -> Result<TokenStream> {
     let name = &ast.ident;
     let mut with_field = Vec::new();
-    let arms: Vec<TokenStream> = data
-        .variants
-        .iter()
-        .map(|variant| {
-            let ident = &variant.ident;
-            match &variant.fields {
-                Fields::Unit => {
-                    let variant_name = parse_attributes(&variant.attrs)
-                        .rename
-                        .unwrap_or_else(|| ident.to_string());
-                    quote! { #name::#ident => lemon_pdf::object::write_name(f, #variant_name) }
-                }
-                Fields::Unnamed(FieldsUnnamed { unnamed, .. }) if unnamed.len() == 1 => {
-                    with_field.push((ident, &unnamed.first().unwrap().value().ty));
-                    quote! { #name::#ident(value) => lemon_pdf::PdfFormat::write(value, f) }
-                }
-                _ => panic!(
-                    "#[derive(PdfFormat)]: the variant `{}::{}` must be a unit variant or have \
-                     exactly one unnamed field, so that it is written as one PDF object",
-                    name, ident
-                ),
+    let mut arms: Vec<TokenStream> = Vec::new();
+    for variant in &data.variants {
+        let ident = &variant.ident;
+        match &variant.fields {
+            Fields::Unit => {
+                let variant_name = parse_attributes(&variant.attrs)?
+                    .rename
+                    .unwrap_or_else(|| ident.to_string());
+                arms.push(quote! { #name::#ident => lemon_pdf::object::write_name(f, #variant_name) });
             }
-        })
-        .collect();
-    if parse_attributes(&ast.attrs).indirect_variants && with_field.len() != arms.len() {
-        panic!("#[indirect_variants] requires every variant to have one field");
+            Fields::Unnamed(FieldsUnnamed { unnamed, .. }) if unnamed.len() == 1 => {
+                with_field.push((ident, &unnamed.first().unwrap().ty));
+                arms.push(quote! { #name::#ident(value) => lemon_pdf::PdfFormat::write(value, f) });
+            }
+            _ => {
+                return Err(Error::new(
+                    variant.span(),
+                    format!(
+                        "#[derive(PdfFormat)]: the variant `{}::{}` must be a unit variant or have \
+                         exactly one unnamed field, so that it is written as one PDF object",
+                        name, ident
+                    ),
+                ))
+            }
+        }
     }
-    let conversions = reference_conversions(ast, &with_field);
+    if parse_attributes(&ast.attrs)?.indirect_variants && with_field.len() != arms.len() {
+        return Err(Error::new(
+            ast.ident.span(),
+            "#[indirect_variants] requires every variant to have one field",
+        ));
+    }
+    let conversions = reference_conversions(ast, &with_field)?;
     let header = impl_header(
         ast,
         quote!(lemon_pdf::PdfFormat),
         quote!(lemon_pdf::PdfFormat),
     );
-    quote! {
+    Ok(quote! {
         #header {
             fn write(&self, f: &mut lemon_pdf::object::Formatter) -> std::io::Result<()> {
                 match self {
@@ -376,7 +411,7 @@ fn impl_enum_pdf_format(ast: &DeriveInput, data: &DataEnum) -> TokenStream {
         }
 
         #conversions
-    }
+    })
 }
 
 #[derive(Default)]
@@ -396,105 +431,137 @@ enum ConstantValue {
     Integer(i64),
 }
 
-/// Parses the attributes of this derive. Malformed attributes are a compile error instead of
-/// being ignored silently.
-fn parse_attributes(attributes: &[Attribute]) -> StructAttr {
+/// Parses the attributes of this derive. A malformed attribute is an error at the attribute;
+/// attributes of other derives and macros are left alone.
+fn parse_attributes(attributes: &[Attribute]) -> Result<StructAttr> {
     let mut result = StructAttr::default();
     for attribute in attributes {
-        let name = match attribute.path.segments.last() {
-            Some(segment) => segment.value().ident.to_string(),
-            None => continue,
+        let Some(name) = attribute.path().get_ident().map(Ident::to_string) else {
+            continue;
         };
         match name.as_str() {
-            "rename" => result.rename = Some(string_argument(attribute, &name)),
-            "omit_type" => match attribute.parse_meta() {
-                Ok(Meta::List(MetaList { nested, .. })) => match nested.iter().next() {
-                    Some(NestedMeta::Literal(Lit::Bool(value))) => result.omit_type = value.value,
-                    _ => panic!("expected `#[omit_type(true)]`"),
-                },
-                _ => panic!("expected `#[omit_type(true)]`"),
-            },
-            "flatten" => match attribute.parse_meta() {
-                Ok(Meta::Word(_)) => result.flatten = true,
-                _ => panic!("expected `#[flatten]`"),
-            },
-            "array" => match attribute.parse_meta() {
-                Ok(Meta::Word(_)) => result.array = true,
-                _ => panic!("expected `#[array]`"),
-            },
-            "indirect_variants" => match attribute.parse_meta() {
-                Ok(Meta::Word(_)) => result.indirect_variants = true,
-                _ => panic!("expected `#[indirect_variants]`"),
-            },
-            "skip_if" => {
-                // `skip_if("Vec::is_empty")` or `skip_if(Vec::is_empty)`
-                let path = match syn::parse2::<ParenthesizedPath>(attribute.tts.clone()) {
-                    Ok(ParenthesizedPath(path)) => path,
-                    Err(_) => syn::parse_str(&string_argument(attribute, &name))
-                        .expect("`skip_if` expects a path"),
-                };
-                result.skip_if = Some(path)
+            "rename" => result.rename = Some(attribute.parse_args::<LitStr>()?.value()),
+            "omit_type" => result.omit_type = attribute.parse_args::<LitBool>()?.value,
+            "flatten" => {
+                attribute.meta.require_path_only()?;
+                result.flatten = true;
             }
-            "constant" => match attribute.parse_meta() {
-                Ok(Meta::List(MetaList { nested, .. })) => {
-                    for nested in nested.iter() {
-                        match nested {
-                            NestedMeta::Meta(Meta::NameValue(MetaNameValue {
-                                ident,
-                                lit: Lit::Str(value),
-                                ..
-                            })) => result
-                                .constants
-                                .push((ident.to_string(), ConstantValue::Name(value.value()))),
-                            NestedMeta::Meta(Meta::NameValue(MetaNameValue {
-                                ident,
-                                lit: Lit::Int(value),
-                                ..
-                            })) => result.constants.push((
-                                ident.to_string(),
-                                ConstantValue::Integer(value.value() as i64),
-                            )),
-                            _ => panic!("expected `#[constant(Key = \"Value\")]` or `#[constant(Key = 1)]`"),
-                        }
-                    }
-                }
-                _ => panic!("expected `#[constant(Key = \"Value\")]`"),
-            },
+            "array" => {
+                attribute.meta.require_path_only()?;
+                result.array = true;
+            }
+            "indirect_variants" => {
+                attribute.meta.require_path_only()?;
+                result.indirect_variants = true;
+            }
+            // `skip_if("Vec::is_empty")` or `skip_if(Vec::is_empty)`
+            "skip_if" => result.skip_if = Some(attribute.parse_args::<PathOrString>()?.0),
+            "constant" => {
+                let entries =
+                    attribute.parse_args_with(Punctuated::<Constant, Token![,]>::parse_terminated)?;
+                result.constants.extend(entries.into_iter().map(|constant| (constant.key, constant.value)));
+            }
             _ => {}
         }
     }
-    result
+    Ok(result)
 }
 
-fn string_argument(attribute: &Attribute, name: &str) -> String {
-    match attribute.parse_meta() {
-        Ok(Meta::List(MetaList { nested, .. })) => match nested.iter().next() {
-            Some(NestedMeta::Literal(Lit::Str(value))) => value.value(),
-            _ => panic!("expected `#[{}(\"...\")]`", name),
-        },
-        _ => panic!("expected `#[{}(\"...\")]`", name),
+/// `some::path` or `"some::path"`
+struct PathOrString(Path);
+
+impl Parse for PathOrString {
+    fn parse(input: ParseStream) -> Result<Self> {
+        if input.peek(LitStr) {
+            input.parse::<LitStr>()?.parse().map(PathOrString)
+        } else {
+            input.parse().map(PathOrString)
+        }
     }
 }
 
-/// `(some::path)`
-struct ParenthesizedPath(Path);
+/// `Key = "Value"` or `Key = 1`
+struct Constant {
+    key: String,
+    value: ConstantValue,
+}
 
-impl syn::parse::Parse for ParenthesizedPath {
-    fn parse(input: syn::parse::ParseStream) -> syn::parse::Result<Self> {
-        let content;
-        syn::parenthesized!(content in input);
-        let path = content.parse()?;
-        if !content.is_empty() {
-            return Err(content.error("expected a path"));
-        }
-        Ok(ParenthesizedPath(path))
+impl Parse for Constant {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let key: Ident = input.parse()?;
+        input.parse::<Token![=]>()?;
+        let value = match input.parse::<Lit>()? {
+            Lit::Str(value) => ConstantValue::Name(value.value()),
+            Lit::Int(value) => ConstantValue::Integer(value.base10_parse()?),
+            other => {
+                return Err(Error::new(
+                    other.span(),
+                    "expected `#[constant(Key = \"Value\")]` or `#[constant(Key = 1)]`",
+                ))
+            }
+        };
+        Ok(Constant { key: key.to_string(), value })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn attributes(source: &str) -> Result<StructAttr> {
+        let ast: DeriveInput = syn::parse_str(&format!("{source} struct S;")).unwrap();
+        parse_attributes(&ast.attrs)
+    }
+
     #[test]
-    fn it_works() {
-        assert_eq!(2 + 2, 4);
+    fn the_attributes_are_read() {
+        let attr = attributes(
+            "#[rename(\"Foo\")] #[omit_type(true)] #[constant(Subtype = \"Link\", FunctionType = 2)] \
+             #[skip_if(Vec::is_empty)]",
+        )
+        .unwrap();
+        assert_eq!(attr.rename.as_deref(), Some("Foo"));
+        assert!(attr.omit_type);
+        assert_eq!(attr.constants.len(), 2);
+        assert!(matches!(attr.constants[1].1, ConstantValue::Integer(2)));
+        assert!(attr.skip_if.is_some());
+        let quoted = attributes("#[skip_if(\"Vec::is_empty\")]").unwrap();
+        assert!(quoted.skip_if.is_some());
+    }
+
+    #[test]
+    fn other_attributes_are_ignored() {
+        let attr = attributes("#[derive(Debug)] #[doc = \"x\"] #[serde(rename = \"y\")]").unwrap();
+        assert!(attr.rename.is_none());
+    }
+
+    #[test]
+    fn malformed_attributes_are_errors() {
+        for bad in [
+            "#[rename(1)]",
+            "#[rename]",
+            "#[flatten(true)]",
+            "#[omit_type(\"yes\")]",
+            "#[constant(Key)]",
+            "#[constant(Key = 1.5)]",
+        ] {
+            assert!(attributes(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn generics_get_the_bound_on_every_type_parameter() {
+        let ast: DeriveInput = syn::parse_str("struct S<'a, T, const N: usize>(&'a T);").unwrap();
+        let header = impl_header(&ast, quote!(Tr), quote!(Bound)).to_string();
+        assert!(header.contains("T : Bound"), "{header}");
+        assert!(header.contains("'a"), "{header}");
+        assert!(header.contains("const N : usize"), "{header}");
+    }
+
+    #[test]
+    fn a_bad_enum_variant_is_an_error_with_its_name() {
+        let ast: DeriveInput = syn::parse_str("enum E { A, B(u8, u8) }").unwrap();
+        let error = expand_pdf_format(&ast).unwrap_err().to_string();
+        assert!(error.contains("E::B"), "{error}");
     }
 }

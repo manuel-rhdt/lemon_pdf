@@ -14,7 +14,7 @@ categories = ["development-tools::procedural-macro-helpers"]
 proc-macro = true
 
 [dependencies]
-syn = "0.15.29"
-quote = "0.6.11"
-proc-macro2 = "0.4.27"
+syn = "2"
+quote = "1"
+proc-macro2 = "1"
 Inflector = "0.11.4"
