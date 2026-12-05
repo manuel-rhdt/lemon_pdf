@@ -30,7 +30,6 @@ use lemon_pdf::pagetree::Page;
 use lemon_pdf::shading::{
     AxialShading, Circle, ColorStop, Gradient, Point, RadialShading, Rgb, Shading,
 };
-use lemon_pdf::stream::StreamFilter;
 use lemon_pdf::content::ColorOperand;
 use lemon_pdf::{DocumentContext, Pt, Version};
 
@@ -185,7 +184,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ];
 
     let mut page = Page::new();
-    page.add_content(&mut context, Some(StreamFilter::Deflate), |c| {
+    page.add_content(&mut context, |c| {
         let mut regular = BuiltInFont::Helvetica.font(c.pdf_context)?;
         regular.encoding = Some(EncodingEntry::Predefined(PredefinedEncoding::WinAnsiEncoding));
         let regular = c.pdf_context.write_object(Font::Simple(regular))?;

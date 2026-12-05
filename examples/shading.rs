@@ -23,7 +23,6 @@ use lemon_pdf::pagetree::Page;
 use lemon_pdf::shading::{
     AxialShading, Circle, ColorStop, Gradient, Point, RadialShading, Rgb, ShadingPattern,
 };
-use lemon_pdf::stream::StreamFilter;
 use lemon_pdf::content::ColorOperand;
 use lemon_pdf::{DocumentContext, Pt, Version};
 
@@ -60,7 +59,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let hard = AxialShading::new(Point::new(260.0, 510.0), Point::new(440.0, 650.0), &split);
 
     let mut page = Page::new();
-    page.add_content(&mut context, Some(StreamFilter::Deflate), |c| {
+    page.add_content(&mut context, |c| {
         // a linear gradient, clipped to a rectangle
         let axial_key = c.resources.add_shading(axial.clone());
         c.content.save_graphics_state()?;

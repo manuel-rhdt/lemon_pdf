@@ -11,6 +11,7 @@ use encoding_rs::WINDOWS_1252;
 use flate2::read::ZlibDecoder;
 use lopdf::{Document, Object, ObjectId};
 
+use lemon_pdf::conformance::{Choice, WriteOptions};
 use lemon_pdf::annotation::{Annotation, LinkAction, LinkAnnotation, UriAction};
 use lemon_pdf::font::builtin::BuiltInFont;
 use lemon_pdf::form::TransparencyGroup;
@@ -25,7 +26,7 @@ use lemon_pdf::font::encoding::{EncodingEntry, PredefinedEncoding};
 use lemon_pdf::font::Font;
 use lemon_pdf::dictionary::Dictionary;
 use lemon_pdf::object::{ByteString, Name, TextString};
-use lemon_pdf::stream::{Stream, StreamFilter};
+use lemon_pdf::stream::Stream;
 use lemon_pdf::structure_tree::{
     NumberTree, StructElem, StructParent, StructTreeRoot, StructType,
 };
@@ -56,7 +57,14 @@ fn build(object_streams: bool, fill: impl FnOnce(&mut DocumentContext<'_>)) -> V
     let mut output = Vec::new();
     {
         let mut context = DocumentContext::with_writer(&mut output, Version::Pdf1_7).unwrap();
-        context.object_streams = object_streams;
+        context
+            .set_options(
+                WriteOptions::default()
+                    .with_object_streams(if object_streams { Choice::On } else { Choice::Off })
+                    // the tests read the streams unless they ask for compression
+                    .with_compression(Choice::Off),
+            )
+            .unwrap();
         fill(&mut context);
         context.finish().unwrap();
     }
@@ -81,9 +89,15 @@ fn build_and_load(
     (bytes, document)
 }
 
-fn add_text_page(context: &mut DocumentContext<'_>, text: &str, filter: Option<StreamFilter>) {
+/// Compresses the streams that are written from now on (or not).
+fn compress(context: &mut DocumentContext<'_>, compress: bool) {
+    let options = context.options().with_compression(if compress { Choice::On } else { Choice::Off });
+    context.set_options(options).unwrap();
+}
+
+fn add_text_page(context: &mut DocumentContext<'_>, text: &str) {
     let mut page = Page::new();
-    page.add_content(context, filter, |page_context| {
+    page.add_content(context, |page_context| {
         let mut font = BuiltInFont::Helvetica.font(page_context.pdf_context)?;
         font.encoding = Some(EncodingEntry::Predefined(
             PredefinedEncoding::WinAnsiEncoding,
@@ -109,7 +123,10 @@ fn file_id(bytes: &[u8]) -> String {
 #[test]
 fn the_same_document_is_written_to_the_same_bytes() {
     for mode in MODES {
-        let write = |text: &str| build(mode, |context| add_text_page(context, text, Some(StreamFilter::Deflate)));
+        let write = |text: &str| build(mode, |context| {
+            compress(context, true);
+            add_text_page(context, text)
+        });
         let (first, second) = (write("same"), write("same"));
         assert_eq!(first, second, "mode object_streams={mode}");
         // a different document gets a different identifier
@@ -138,7 +155,7 @@ fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn starts_with_at(bytes: &[u8], offset: usize, prefix: &str) -> bool {
-    bytes.get(offset..).map_or(false, |rest| rest.starts_with(prefix.as_bytes()))
+    bytes.get(offset..).is_some_and(|rest| rest.starts_with(prefix.as_bytes()))
 }
 
 /// The integers following `/Key` in a dictionary (one for a number, several for an array).
@@ -148,9 +165,9 @@ fn dict_ints(dict: &str, key: &str) -> Vec<u64> {
         .find(&pattern)
         .unwrap_or_else(|| panic!("missing /{} in {}", key, dict))
         + pattern.len();
-    let rest = dict[start..].trim_start_matches(|c| c == '[' || c == ' ');
+    let rest = dict[start..].trim_start_matches(['[', ' ']);
     let mut values = Vec::new();
-    for token in rest.split(|c: char| c == ' ' || c == '\n') {
+    for token in rest.split([' ', '\n']) {
         match token.parse() {
             Ok(value) => values.push(value),
             Err(_) => break,
@@ -175,7 +192,11 @@ fn stream_at(bytes: &[u8], offset: usize) -> (String, &[u8]) {
     (dict, data)
 }
 
-fn inflate(data: &[u8]) -> Vec<u8> {
+/// The data of a stream whose dictionary is `dict`, decoded if it is compressed.
+fn inflate(dict: &str, data: &[u8]) -> Vec<u8> {
+    if !dict.contains("/FlateDecode") {
+        return data.to_vec();
+    }
     let mut out = Vec::new();
     ZlibDecoder::new(data).read_to_end(&mut out).unwrap();
     out
@@ -253,7 +274,7 @@ fn check_xref_stream(bytes: &[u8], offset: usize) {
     let widths = dict_ints(&dict, "W");
     assert_eq!(widths.len(), 3, "/W must have three entries");
     let size = dict_ints(&dict, "Size")[0] as usize;
-    let data = inflate(data);
+    let data = inflate(&dict, data);
     let row_len = widths.iter().sum::<u64>() as usize;
     assert_eq!(data.len(), size * row_len, "the xref stream must have /Size rows");
 
@@ -340,7 +361,7 @@ fn object_stream_contents(bytes: &[u8], offset: usize) -> Vec<(usize, Vec<u8>)> 
     assert!(dict.contains("/Type /ObjStm"), "{}", dict);
     let count = dict_ints(&dict, "N")[0] as usize;
     let first = dict_ints(&dict, "First")[0] as usize;
-    let data = inflate(data);
+    let data = inflate(&dict, data);
     let header: Vec<usize> = std::str::from_utf8(&data[..first])
         .unwrap()
         .split_whitespace()
@@ -383,9 +404,10 @@ fn empty_document_is_valid() {
 #[test]
 fn text_page_round_trips() {
     for &mode in &MODES {
-        for &filter in &[None, Some(StreamFilter::Deflate)] {
+        for &filter in &[false, true] {
             let (_, document) = build_and_load(mode, |context| {
-                add_text_page(context, "Hello World!", filter)
+                compress(context, filter);
+                add_text_page(context, "Hello World!")
             });
             let text = document.extract_text(&[1]).unwrap();
             assert!(
@@ -405,7 +427,7 @@ fn page_tree_is_consistent() {
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
             for i in 0..PAGES {
-                add_text_page(context, &format!("Page {}", i + 1), None);
+                add_text_page(context, &format!("Page {}", i + 1));
             }
         });
 
@@ -528,7 +550,7 @@ fn tagged_pdf_catalog_entries_are_written() {
             context.set_lang("de-DE");
             context.set_display_doc_title(true);
             context.set_metadata("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>").unwrap();
-            add_text_page(context, "Tagged", None);
+            add_text_page(context, "Tagged");
         });
 
         let catalog = document.catalog().unwrap();
@@ -561,7 +583,7 @@ fn tagged_pdf_catalog_entries_are_written() {
 #[test]
 fn untagged_catalog_has_no_optional_entries() {
     for &mode in &MODES {
-        let (_, document) = build_and_load(mode, |context| add_text_page(context, "x", None));
+        let (_, document) = build_and_load(mode, |context| add_text_page(context, "x"));
         let catalog = document.catalog().unwrap();
         for key in &[&b"StructTreeRoot"[..], b"MarkInfo", b"Lang", b"ViewerPreferences", b"Metadata"] {
             assert!(
@@ -642,7 +664,7 @@ fn unwritten_reference_does_not_corrupt_the_document() {
     for &mode in &MODES {
         build_and_load(mode, |context| {
             let _unused = context.create_reference::<i64>();
-            add_text_page(context, "x", None);
+            add_text_page(context, "x");
         });
     }
 }
@@ -652,7 +674,7 @@ fn example_document_is_valid() {
     // the same document as `examples/empty_pdf.rs`
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
-            add_text_page(context, "Hello World!", None);
+            add_text_page(context, "Hello World!");
             context
                 .document_info
                 .insert("Title".to_owned(), TextString("My Document".to_owned()));
@@ -689,7 +711,7 @@ fn image_with_alpha_is_embedded_with_soft_mask() {
             let image = Image::from_rgba8(2, 2, &rgba).unwrap();
             let image = context.write_image(image).unwrap();
             let mut page = Page::new();
-            page.add_content(context, None, |page_context| {
+            page.add_content(context, |page_context| {
                 let key = page_context.resources.add_xobject(image);
                 assert_eq!(page_context.resources.add_xobject(image), key, "added twice");
                 draw_image(page_context, &key, Pt(10.0), Pt(20.0), Pt(200.0), Pt(100.0))
@@ -778,7 +800,7 @@ fn transparency_is_set_through_ext_gstate() {
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
             let mut page = Page::new();
-            page.add_content(context, None, |page_context| {
+            page.add_content(context, |page_context| {
                 page_context.apply_ext_gstate(lemon_pdf::graphics_state::ExtGState::new().with_fill_alpha(0.5))?;
                 page_context.apply_ext_gstate(lemon_pdf::graphics_state::ExtGState::new().with_stroke_alpha(0.25))?;
                 // equal dictionaries share a resource name
@@ -836,7 +858,7 @@ fn shadings_and_patterns_are_resources() {
                     .unwrap(),
             );
             let mut page = Page::new();
-            page.add_content(context, None, |c| {
+            page.add_content(context, |c| {
                 let first = c.resources.add_shading(axial.clone());
                 let second = c.resources.add_shading(radial);
                 // an equal shading shares its resource name
@@ -918,7 +940,7 @@ fn mesh_shadings_are_streams_referenced_from_the_resources() {
                 }))
                 .unwrap();
             let mut page = Page::new();
-            page.add_content(context, None, |c| {
+            page.add_content(context, |c| {
                 for shading in [triangles.clone(), lattice, coons] {
                     let key = c.resources.add_shading(shading);
                     c.content.paint_shading(&key)?;
@@ -967,7 +989,6 @@ fn soft_masks_are_forms_in_the_graphics_state() {
                 .write_form(
                     [Pt(0.0), Pt(0.0), Pt(100.0), Pt(50.0)],
                     Some(TransparencyGroup::new(ColorSpace::DeviceGray)),
-                    None,
                     |c| {
                         let key = c.resources.add_shading(shading);
                         c.content.paint_shading(&key)
@@ -975,7 +996,7 @@ fn soft_masks_are_forms_in_the_graphics_state() {
                 )
                 .unwrap();
             let mut page = Page::new();
-            page.add_content(context, None, |c| {
+            page.add_content(context, |c| {
                 c.apply_ext_gstate(ExtGState::new().with_soft_mask(SoftMask::luminosity(mask)))?;
                 c.content.rect(Pt(0.0), Pt(0.0), Pt(100.0), Pt(50.0))?;
                 c.content.fill_path()?;
@@ -1024,13 +1045,13 @@ fn forms_can_be_painted_as_xobjects() {
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
             let form = context
-                .write_form([Pt(0.0), Pt(0.0), Pt(10.0), Pt(10.0)], None, None, |c| {
+                .write_form([Pt(0.0), Pt(0.0), Pt(10.0), Pt(10.0)], None, |c| {
                     c.content.rect(Pt(0.0), Pt(0.0), Pt(10.0), Pt(10.0))?;
                     c.content.fill_path()
                 })
                 .unwrap();
             let mut page = Page::new();
-            page.add_content(context, None, |c| {
+            page.add_content(context, |c| {
                 let key = c.resources.add_xobject(form);
                 c.content.paint_xobject(&key)
             })
@@ -1052,7 +1073,7 @@ fn forms_can_be_painted_as_xobjects() {
 fn pages_without_shadings_have_no_shading_resources() {
     let (_, document) = build_and_load(true, |context| {
         let mut page = Page::new();
-        page.add_content(context, None, |c| c.content.rect(Pt(0.0), Pt(0.0), Pt(1.0), Pt(1.0)))
+        page.add_content(context, |c| c.content.rect(Pt(0.0), Pt(0.0), Pt(1.0), Pt(1.0)))
             .unwrap();
         context.add_page(page).unwrap();
     });
@@ -1065,7 +1086,7 @@ fn pages_without_shadings_have_no_shading_resources() {
 fn vector_path_operators_are_written() {
     let (_, document) = build_and_load(true, |context| {
         let mut page = Page::new();
-        page.add_content(context, Some(StreamFilter::Deflate), |c| {
+        page.add_content(context, |c| {
             c.content.set_line_width(Pt(2.0))?;
             c.content.set_line_cap(LineCap::Round)?;
             c.content.set_line_join(LineJoin::Bevel)?;
@@ -1102,7 +1123,6 @@ fn tiling_patterns_repeat_a_cell() {
                     Pt(12.0),
                     Pt(14.0),
                     lemon_pdf::content::Matrix::new(1.0, 0.0, 0.0, 1.0, 5.0, 6.0),
-                    None,
                     |c| {
                         c.content.set_fill_color(ColorOperand::Rgb(1.0, 0.0, 0.0))?;
                         c.content.rect(Pt(0.0), Pt(0.0), Pt(10.0), Pt(10.0))?;
@@ -1111,7 +1131,7 @@ fn tiling_patterns_repeat_a_cell() {
                 )
                 .unwrap();
             let mut page = Page::new();
-            page.add_content(context, None, |c| {
+            page.add_content(context, |c| {
                 let key = c.resources.add_tiling_pattern(pattern);
                 assert_eq!(c.resources.add_tiling_pattern(pattern), key, "added twice");
                 c.content.set_fill_color(ColorOperand::Pattern(&key))?;
@@ -1159,6 +1179,42 @@ fn small_palette_png() -> Vec<u8> {
     chunk(&mut png, b"IDAT", &encoder.finish().unwrap());
     chunk(&mut png, b"IEND", &[]);
     png
+}
+
+#[test]
+fn a_png_in_an_ascii_only_file_has_two_filters_and_matching_parameters() {
+    use lemon_pdf::conformance::{AsciiOnly, OutputProfile, V17};
+    let png = small_palette_png();
+    let mut buffer = Vec::new();
+    let reference;
+    {
+        let mut context = OutputProfile::<V17, lemon_pdf::conformance::NoStandard, AsciiOnly>::new().build(&mut buffer).unwrap();
+        reference = context.write_image(Image::from_png(&png).unwrap()).unwrap();
+        context.finish().unwrap();
+    }
+    assert!(buffer.is_ascii());
+    let document = lopdf::Document::load_mem(&buffer).expect("a parser reads the file");
+    let image = document.get_object(id(reference)).unwrap().as_stream().unwrap();
+    let filters: Vec<&str> = image.dict.get(b"Filter").unwrap().as_array().unwrap().iter().map(name).collect();
+    assert_eq!(filters, ["ASCII85Decode", "FlateDecode"]);
+    // one set of parameters for every filter: none for the first, the predictor for the second
+    let parms = image.dict.get(b"DecodeParms").unwrap().as_array().unwrap();
+    assert_eq!(parms.len(), 2);
+    assert!(parms[0].is_null());
+    assert_eq!(parms[1].as_dict().unwrap().get(b"Predictor").unwrap().as_i64().unwrap(), 15);
+    // the encoded data is the zlib data of the PNG file
+    let idat_start = png.windows(4).position(|w| w == b"IDAT").unwrap() + 4;
+    let idat_len = u32::from_be_bytes(png[idat_start - 8..idat_start - 4].try_into().unwrap()) as usize;
+    let digits: Vec<u8> = image.content.iter().copied().take_while(|b| *b != b'~').filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut decoded = Vec::new();
+    for chunk in digits.chunks(5) {
+        let mut value = 0u64;
+        for i in 0..5 {
+            value = value * 85 + u64::from(chunk.get(i).map_or(84, |digit| digit - b'!'));
+        }
+        decoded.extend_from_slice(&(value as u32).to_be_bytes()[..chunk.len() - 1]);
+    }
+    assert_eq!(decoded, png[idat_start..idat_start + idat_len]);
 }
 
 #[test]
@@ -1285,7 +1341,7 @@ fn page_labels_are_a_number_tree_with_a_first_range() {
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
             for i in 0..6 {
-                add_text_page(context, &format!("Page {}", i + 1), None);
+                add_text_page(context, &format!("Page {}", i + 1));
             }
             // no range at page 0: a decimal one is added
             context.set_page_labels(vec![
@@ -1355,8 +1411,9 @@ fn output_intents_embed_their_profile() {
     use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
 
     for &mode in &MODES {
-        for &filter in &[None, Some(StreamFilter::Deflate)] {
+        for &filter in &[false, true] {
             let (_, document) = build_and_load(mode, |context| {
+                compress(context, filter);
                 context
                     .add_output_intent(
                         OutputIntentDesc {
@@ -1366,7 +1423,6 @@ fn output_intents_embed_their_profile() {
                             profile: lemon_pdf::icc::srgb_profile(),
                             components: 3,
                         },
-                        filter,
                     )
                     .unwrap();
             });
@@ -1412,7 +1468,7 @@ fn lab_colors_use_a_named_color_space() {
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
             let mut page = Page::new();
-            page.add_content(context, None, |page| {
+            page.add_content(context, |page| {
                 let key = page.resources.add_color_space(LabColorSpace::d50());
                 // the same space again has the same name
                 assert_eq!(page.resources.add_color_space(LabColorSpace::d50()), key);
@@ -1446,9 +1502,10 @@ fn color_spaces_of_every_kind_are_resources() {
 
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
-            let profile = context.write_icc_profile(lemon_pdf::icc::display_p3_profile(), 3, Some(StreamFilter::Deflate)).unwrap();
+            compress(context, true);
+            let profile = context.write_icc_profile(lemon_pdf::icc::display_p3_profile(), 3).unwrap();
             let mut page = Page::new();
-            page.add_content(context, None, |page| {
+            page.add_content(context, |page| {
                 let lab = page.resources.add_color_space(LabColorSpace::d50());
                 let cal = page.resources.add_color_space(CalRgbColorSpace(CalRgbDict {
                     white_point: [0.9505, 1.0, 1.089].map(Precise),
@@ -1497,7 +1554,7 @@ fn the_rendering_intent_is_an_operator() {
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
             let mut page = Page::new();
-            page.add_content(context, None, |page| page.content.set_rendering_intent(RenderingIntent::Perceptual)).unwrap();
+            page.add_content(context, |page| page.content.set_rendering_intent(RenderingIntent::Perceptual)).unwrap();
             context.add_page(page).unwrap();
         });
         let page = document.get_pages().values().next().copied().unwrap();
@@ -1511,9 +1568,9 @@ fn an_icc_profile_is_written_once_for_all_pages() {
     for &mode in &MODES {
         let (bytes, document) = build_and_load(mode, |context| {
             for _ in 0..3 {
-                let space = context.icc_color_space("p3", lemon_pdf::icc::display_p3_profile, 3, None).unwrap();
+                let space = context.icc_color_space("p3", lemon_pdf::icc::display_p3_profile, 3).unwrap();
                 let mut page = Page::new();
-                page.add_content(context, None, |page| {
+                page.add_content(context, |page| {
                     let name = page.resources.add_color_space(space);
                     page.content.set_fill_color(ColorOperand::Space(&name, &[1.0, 0.0, 0.0]))
                 })
@@ -1535,7 +1592,7 @@ fn colors_are_written_with_more_than_two_decimals() {
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
             let mut page = Page::new();
-            page.add_content(context, None, |page| {
+            page.add_content(context, |page| {
                 // 187 / 255 would be 0.73 with two decimals, which is a different byte
                 page.content.set_fill_color(ColorOperand::Rgb(187.0 / 255.0, 0.2, 1.0))?;
                 page.content.set_stroke_color(ColorOperand::Gray(1.0 / 3.0))?;
@@ -1595,13 +1652,13 @@ fn a_default_colour_space_is_in_the_resources_of_the_page() {
     for &mode in &MODES {
         let (bytes, document) = build_and_load(mode, |context| {
             for _ in 0..2 {
-                let srgb = context.icc_color_space("srgb", lemon_pdf::icc::srgb_profile, 3, None).unwrap();
+                let srgb = context.icc_color_space("srgb", lemon_pdf::icc::srgb_profile, 3).unwrap();
                 let mut page = Page::new();
-                page.add_content(context, None, |page| {
+                page.add_content(context, |page| {
                     page.resources.set_default_color_space(DefaultColorSpace::Rgb, srgb);
                     // setting it again replaces it, and the names of other spaces stay distinct
                     page.resources.set_default_color_space(DefaultColorSpace::Rgb, srgb);
-                    let p3 = page.pdf_context.icc_color_space("p3", lemon_pdf::icc::display_p3_profile, 3, None).unwrap();
+                    let p3 = page.pdf_context.icc_color_space("p3", lemon_pdf::icc::display_p3_profile, 3).unwrap();
                     let name = page.resources.add_color_space(p3);
                     page.content.set_fill_color(ColorOperand::Space(&name, &[1.0, 0.0, 0.0]))?;
                     // the same space as the default one is still a space of its own, not the default
@@ -1633,11 +1690,11 @@ fn an_image_can_have_an_icc_profile() {
 
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
-            let p3 = context.icc_color_space("p3", lemon_pdf::icc::display_p3_profile, 3, None).unwrap();
+            let p3 = context.icc_color_space("p3", lemon_pdf::icc::display_p3_profile, 3).unwrap();
             let image = Image::from_rgb8(1, 1, vec![255, 0, 0]).unwrap().with_icc_profile(p3);
             let reference = context.write_image(image).unwrap();
             let mut page = Page::new();
-            page.add_content(context, None, |page| {
+            page.add_content(context, |page| {
                 let name = page.resources.add_xobject(reference);
                 draw_image(page, &name, Pt(0.0), Pt(0.0), Pt(10.0), Pt(10.0))
             })

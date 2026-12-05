@@ -151,7 +151,7 @@ impl fmt::Debug for Image {
 /// The number of bytes of uncompressed samples (every row padded to whole bytes).
 fn data_length(width: u32, height: u32, components: u32, bits_per_component: u32) -> usize {
     let row_bits = width as usize * components as usize * bits_per_component as usize;
-    (row_bits + 7) / 8 * height as usize
+    row_bits.div_ceil(8) * height as usize
 }
 
 fn check_length(expected: usize, actual: usize) -> std::result::Result<(), ImageError> {
@@ -429,13 +429,22 @@ pub struct PngPredictor {
 
 impl PdfFormat for PngPredictor {
     fn write(&self, output: &mut Formatter) -> Result<()> {
+        if output.ascii {
+            // the stream has two filters then (base 85 and Flate), and the parameters are the
+            // ones of the second (ISO 32000-1, Table 5)
+            output.write_all(b"[ null ")?;
+        }
         output
             .format_dictionary()
             .key_value("Predictor", &self.predictor)
             .key_value("Colors", &self.colors)
             .key_value("BitsPerComponent", &self.bits_per_component)
             .key_value("Columns", &self.columns)
-            .finish()
+            .finish()?;
+        if output.ascii {
+            output.write_all(b" ]")?;
+        }
+        Ok(())
     }
 }
 
@@ -494,13 +503,14 @@ impl<'a> DocumentContext<'a> {
     pub fn write_image(&mut self, image: Image) -> Result<IndirectReference<ImageXObject>> {
         let soft_mask = match &image.alpha {
             Some(alpha) => {
+                self.require(crate::conformance::Feature::Transparency)?;
                 let dict = SoftMaskDict {
                     width: image.width,
                     height: image.height,
                     bits_per_component: 8,
                     interpolate: image.interpolate,
                 };
-                Some(self.write_object(Stream::deflated(dict, alpha)?)?)
+                Some(self.write_object(self.encoded_stream(dict, alpha)?)?)
             }
             None => None,
         };
@@ -544,7 +554,7 @@ impl<'a> DocumentContext<'a> {
             soft_mask,
         };
         let stream = match image.data {
-            ImageData::Raw(samples) => Stream::deflated(dict, &samples)?,
+            ImageData::Raw(samples) => self.encoded_stream(dict, &samples)?,
             ImageData::Jpeg(jpeg) => Stream::with_encoded_data(dict, Filter::DCTDecode, jpeg),
             ImageData::Png(idat) => Stream::with_encoded_data(dict, Filter::FlateDecode, idat),
         };
@@ -717,7 +727,7 @@ fn parse_png(bytes: &[u8]) -> std::result::Result<PngInfo, ImageError> {
     };
 
     // inflate once to check that the data has the size the header promises
-    let row = (u64::from(width) * components as u64 * u64::from(depth) + 7) / 8 + 1;
+    let row = (u64::from(width) * components as u64 * u64::from(depth)).div_ceil(8) + 1;
     let expected = row * u64::from(height);
     let mut decoder = flate2::read::ZlibDecoder::new(idat.as_slice()).take(expected + 1);
     let actual = std::io::copy(&mut decoder, &mut std::io::sink())
@@ -784,7 +794,7 @@ fn parse_jpeg(bytes: &[u8]) -> std::result::Result<JpegInfo, ImageError> {
             .ok_or_else(|| truncated.clone())?;
         match marker {
             // baseline, extended sequential and progressive Huffman coding
-            0xC0 | 0xC1 | 0xC2 => {
+            0xC0..=0xC2 => {
                 if segment.len() < 6 {
                     return Err(ImageError::InvalidJpeg("frame header too short"));
                 }

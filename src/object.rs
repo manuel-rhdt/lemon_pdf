@@ -80,9 +80,22 @@ use crate::dictionary::Dictionary;
 #[allow(missing_debug_implementations)]
 pub struct Formatter<'a> {
     pub(crate) writer: &'a mut dyn Write,
+    /// Whether the file may only have ASCII bytes: every stream is encoded as ASCII, which the
+    /// objects that depend on the filters of their stream (`DecodeParms`) have to know.
+    pub(crate) ascii: bool,
 }
 
 impl<'a> Formatter<'a> {
+    pub(crate) fn new(writer: &'a mut dyn Write) -> Self {
+        Formatter { writer, ascii: false }
+    }
+
+    /// A formatter for a file that may only have ASCII bytes if `ascii`.
+    pub(crate) fn with_ascii(mut self, ascii: bool) -> Self {
+        self.ascii = ascii;
+        self
+    }
+
     pub fn format_dictionary<'b>(&'b mut self) -> DictionaryFormatter<'a, 'b>
     where
         'a: 'b,
@@ -206,7 +219,7 @@ impl<T: PdfFormat> IndirectObject for T {
     }
 }
 
-impl<'a, T: PdfFormat + ?Sized> PdfFormat for &'a T {
+impl<T: PdfFormat + ?Sized> PdfFormat for &T {
     fn write(&self, output: &mut Formatter) -> Result<()> {
         (**self).write(output)
     }
@@ -428,12 +441,12 @@ impl std::fmt::Write for StackString {
 
 /// `value` with two decimals and without trailing zeros, in `buffer` (`20.00` becomes `20`,
 /// `-41.50` becomes `-41.5`). The largest value, `MAX_REAL`, has 39 digits before the point.
-fn trimmed_real<'a>(buffer: &'a mut StackString, value: f64) -> &'a str {
+fn trimmed_real(buffer: &mut StackString, value: f64) -> &str {
     trimmed_real_with(buffer, value, 2)
 }
 
 /// Like `trimmed_real` with `decimals` decimals.
-fn trimmed_real_with<'a>(buffer: &'a mut StackString, value: f64, decimals: usize) -> &'a str {
+fn trimmed_real_with(buffer: &mut StackString, value: f64, decimals: usize) -> &str {
     use std::fmt::Write as _;
     write!(buffer, "{:.*}", decimals, sanitize_real(value)).expect("a real number has fewer than 64 characters");
     let trimmed = buffer.as_str().trim_end_matches('0').trim_end_matches('.');
@@ -664,9 +677,7 @@ mod test {
     fn written(object: &dyn PdfFormat) -> String {
         let mut buffer = Vec::new();
         object
-            .write(&mut Formatter {
-                writer: &mut buffer,
-            })
+            .write(&mut Formatter::new(&mut buffer))
             .unwrap();
         String::from_utf8(buffer).unwrap()
     }

@@ -30,7 +30,6 @@ use crate::pattern::Pattern;
 use crate::shading::Shading;
 use crate::image::XObject;
 use crate::object::{IndirectReference, Name, Object, Value};
-use crate::stream::StreamFilter;
 use crate::Pt;
 
 /// A node of the page tree with other page tree nodes or pages as its kids.
@@ -124,10 +123,9 @@ impl Page {
     pub fn add_content<'context>(
         &mut self,
         context: &mut DocumentContext<'context>,
-        stream_filter: Option<StreamFilter>,
         content_f: impl FnOnce(&mut PageContext<'_, 'context>) -> Result<()>,
     ) -> Result<()> {
-        let mut page_context = PageContext::new(context, stream_filter);
+        let mut page_context = PageContext::new(context);
         content_f(&mut page_context)?;
         page_context.finish(self)
     }

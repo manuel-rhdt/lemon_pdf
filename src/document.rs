@@ -34,16 +34,102 @@ use log::error;
 /// The document information dictionary, like `Title`, `Author` or `Subject`.
 pub type DocumentInfo = BTreeMap<String, TextString>;
 
-#[derive(Debug, Copy, Clone)]
+/// The version of PDF that a file is written as. The versions are ordered: a later one has
+/// everything that the earlier ones have.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Version {
+    Pdf1_4,
+    Pdf1_5,
+    Pdf1_6,
     Pdf1_7,
 }
 
 impl Version {
     fn header(self) -> &'static str {
         match self {
+            Version::Pdf1_4 => "%PDF-1.4",
+            Version::Pdf1_5 => "%PDF-1.5",
+            Version::Pdf1_6 => "%PDF-1.6",
             Version::Pdf1_7 => "%PDF-1.7",
         }
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.header()["%PDF-".len()..])
+    }
+}
+
+/// The XML text with every character that is not ASCII written as a character reference, for an
+/// ASCII-only file. Characters can only be written so in the text and in the values of attributes:
+/// in a name, a comment, a CDATA section or a processing instruction there is no way, which is an
+/// error (except the byte order mark in the `begin` of `<?xpacket`, which is left out: the text
+/// is UTF-8 and ASCII is, too).
+fn ascii_xml(text: &str) -> Result<String, Error> {
+    let bad = |what: &str| {
+        Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("the XMP packet has a character that is not ASCII in {what}, which an ASCII-only file cannot have"),
+        )
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    'markup: while !rest.is_empty() {
+        for (start, end, what) in [
+            ("<?", "?>", "a processing instruction"),
+            ("<!--", "-->", "a comment"),
+            ("<![CDATA[", "]]>", "a CDATA section"),
+        ] {
+            if rest.starts_with(start) {
+                let len = rest.find(end).map_or(rest.len(), |i| i + end.len());
+                let (markup, tail) = rest.split_at(len);
+                let markup = if start == "<?" && markup.starts_with("<?xpacket") {
+                    std::borrow::Cow::Owned(markup.replace('\u{FEFF}', ""))
+                } else {
+                    std::borrow::Cow::Borrowed(markup)
+                };
+                if !markup.is_ascii() {
+                    return Err(bad(what));
+                }
+                out.push_str(&markup);
+                rest = tail;
+                continue 'markup;
+            }
+        }
+        if rest.starts_with('<') {
+            // a tag: the values of the attributes can have references, the names cannot
+            let mut quote = None;
+            let mut len = rest.len();
+            for (index, c) in rest.char_indices() {
+                match (quote, c) {
+                    (None, '"' | '\'') => quote = Some(c),
+                    (Some(open), c) if c == open => quote = None,
+                    (None, '>') => {
+                        out.push('>');
+                        len = index + 1;
+                        break;
+                    }
+                    (None, c) if !c.is_ascii() => return Err(bad("the name of an element or attribute")),
+                    _ => {}
+                }
+                push_ascii(&mut out, c);
+            }
+            rest = &rest[len..];
+        } else {
+            let c = rest.chars().next().expect("the text is not empty");
+            push_ascii(&mut out, c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    Ok(out)
+}
+
+fn push_ascii(out: &mut String, c: char) {
+    if c.is_ascii() {
+        out.push(c);
+    } else {
+        out.push_str(&format!("&#x{:X};", u32::from(c)));
     }
 }
 
@@ -180,9 +266,16 @@ pub struct DocumentContext<'a> {
     dangling_references: HashSet<RawIndirectReference>,
     /// The ICC profiles that were written, by the key that `icc_color_space` was given.
     icc_profiles: std::collections::HashMap<String, IndirectReference<Stream<IccProfileDict>>>,
-    /// Store small non-stream objects in compressed object streams and write a
-    /// cross-reference stream instead of a cross-reference table. Enabled by default.
-    pub object_streams: bool,
+    /// Whether the header is written, which fixes how the file is encoded.
+    pub(crate) header_written: bool,
+    /// What the caller asked for (see `set_options`).
+    pub(crate) options: crate::conformance::WriteOptions,
+    /// What the options and the document (version, PDF/A part) come to.
+    pub(crate) resolved: crate::conformance::Resolved,
+    /// The part of PDF/A that the document is written for (see `set_pdfa`).
+    pub(crate) pdfa: Option<crate::conformance::PdfAPart>,
+    /// The level of PDF/A that `set_pdfa_level` was called with.
+    pub(crate) pdfa_level: Option<crate::conformance::PdfALevel>,
     /// Objects (number, serialized bytes) waiting to be written into an object stream.
     pending_objects: Vec<(u32, Vec<u8>)>,
     pending_bytes: usize,
@@ -215,7 +308,12 @@ impl<'a> DocumentContext<'a> {
             document_info: Default::default(),
             dangling_references: Default::default(),
             icc_profiles: Default::default(),
-            object_streams: true,
+            header_written: false,
+            options: Default::default(),
+            // `Auto`: object streams are a feature of PDF 1.5
+            resolved: crate::conformance::WriteOptions::default().resolve(version, None).expect("`Auto` is never an error"),
+            pdfa: None,
+            pdfa_level: None,
             pending_objects: Vec::new(),
             pending_bytes: 0,
         };
@@ -232,13 +330,21 @@ impl<'a> DocumentContext<'a> {
             page_labels: None,
             output_intents: Vec::new(),
         });
-        context.start_pdf()?;
         Ok(context)
     }
 
+    /// Writes the header before the first object. (It is not written when the document is made,
+    /// so that the options that decide how it looks can be set first.)
     fn start_pdf(&mut self) -> Result<(), Error> {
+        if self.header_written {
+            return Ok(());
+        }
+        self.header_written = true;
         writeln!(self.output, "{}", self.version.header())?;
-        self.output.write_all(b"%\xff\xff\xff\xff\n")?;
+        if !self.resolved.ascii_only {
+            // the comment with bytes above 127 tells tools that the file is binary
+            self.output.write_all(b"%\xff\xff\xff\xff\n")?;
+        }
         Ok(())
     }
 
@@ -277,10 +383,11 @@ impl<'a> DocumentContext<'a> {
         object: T,
         reference: RawIndirectReference,
     ) -> Result<(), Error> {
+        self.start_pdf()?;
         let mut bytes = Vec::new();
-        object.write_indirect(&mut Formatter { writer: &mut bytes })?;
+        object.write_indirect(&mut Formatter::new(&mut bytes).with_ascii(self.resolved.ascii_only))?;
 
-        if self.object_streams && reference.1 == 0 && !T::IS_STREAM {
+        if self.resolved.object_streams && reference.1 == 0 && !T::IS_STREAM {
             self.pending_bytes += bytes.len();
             self.pending_objects.push((reference.0 as u32, bytes));
             if self.pending_objects.len() >= OBJECT_STREAM_MAX_OBJECTS
@@ -320,7 +427,7 @@ impl<'a> DocumentContext<'a> {
         };
         let mut data = header.into_bytes();
         data.extend_from_slice(&body);
-        let stream = Stream::deflated(dict, &data)?;
+        let stream = self.encoded_stream(dict, &data)?;
 
         let stream_ref = self.write_object(stream)?;
         for (index, (num, _)) in objects.iter().enumerate() {
@@ -393,12 +500,22 @@ impl<'a> DocumentContext<'a> {
     /// the XMP packet `xmp`. The stream is not compressed, so that tools that do not parse PDF can
     /// find the metadata (as XMP recommends).
     pub fn set_metadata(&mut self, xmp: &str) -> Result<(), Error> {
-        let stream = Stream::new(MetadataDict {}, xmp.as_bytes().to_vec());
+        // the packet has to be readable as it is, so it is not filtered, and in an ASCII-only file
+        // its characters are written as references
+        let data = if self.resolved.ascii_only { ascii_xml(xmp)? } else { xmp.to_owned() };
+        let stream = Stream::new(MetadataDict {}, data.into_bytes()).keep_unfiltered();
         let reference = self.write_object(stream)?;
         if let Some(catalog) = self.document_catalog.as_mut() {
             catalog.metadata = Some(reference);
         }
         Ok(())
+    }
+
+    /// Sets the metadata of the document from `metadata` (see `set_metadata`). If the document is
+    /// written for a level of PDF/A (`set_pdfa_level`), the packet identifies the file as that
+    /// level.
+    pub fn set_xmp(&mut self, metadata: &crate::xmp::XmpMetadata) -> Result<(), Error> {
+        self.set_metadata(&metadata.to_xml(self.pdfa_level))
     }
 
     /// Sets the document outline (bookmarks): the tree of `items` becomes the `/Outlines` entry of
@@ -473,47 +590,40 @@ impl<'a> DocumentContext<'a> {
 
     /// Writes an ICC profile as a stream and returns the reference, to make a colour space of it
     /// (`IccBasedColorSpace`) or an output intent. `components` is the number of colour
-    /// components of the profile (3 for RGB), `filter` compresses it.
+    /// components of the profile (3 for RGB). It is compressed if the document compresses streams.
     pub fn write_icc_profile(
         &mut self,
         profile: Vec<u8>,
         components: i64,
-        filter: Option<crate::stream::StreamFilter>,
     ) -> Result<IndirectReference<Stream<IccProfileDict>>, Error> {
         let dict = IccProfileDict { n: components };
-        let stream = match filter {
-            Some(_) => Stream::deflated(dict, &profile)?,
-            None => Stream::new(dict, profile),
-        };
+        let stream = self.encoded_stream(dict, &profile)?;
         self.write_object(stream)
     }
 
     /// The colour space of an ICC profile that the document writes once, whatever the number of
     /// pages that use it: the first call with a `key` writes the profile that `profile` makes, the
-    /// next ones give the same space. `components` and `filter` are as for `write_icc_profile`.
+    /// next ones give the same space. `components` is as for `write_icc_profile`.
     pub fn icc_color_space(
         &mut self,
         key: &str,
         profile: impl FnOnce() -> Vec<u8>,
         components: i64,
-        filter: Option<crate::stream::StreamFilter>,
     ) -> Result<crate::color_space::IccBasedColorSpace, Error> {
         if let Some(reference) = self.icc_profiles.get(key) {
             return Ok(crate::color_space::IccBasedColorSpace(*reference));
         }
-        let reference = self.write_icc_profile(profile(), components, filter)?;
+        let reference = self.write_icc_profile(profile(), components)?;
         self.icc_profiles.insert(key.to_owned(), reference);
         Ok(crate::color_space::IccBasedColorSpace(reference))
     }
 
     /// Adds an output intent (`/OutputIntents` of the catalog) with an embedded ICC profile.
-    /// `filter` compresses the profile.
     pub fn add_output_intent(
         &mut self,
         intent: OutputIntentDesc,
-        filter: Option<crate::stream::StreamFilter>,
     ) -> Result<(), Error> {
-        let profile = self.write_icc_profile(intent.profile, intent.components, filter)?;
+        let profile = self.write_icc_profile(intent.profile, intent.components)?;
         let output_intent = self.write_object(OutputIntent {
             subtype: intent.subtype,
             output_condition_identifier: TextString(intent.output_condition_identifier),
@@ -605,6 +715,7 @@ impl<'a> DocumentContext<'a> {
     }
     /// Finish the `Context` and flush all remaining writes.
     pub fn finish(mut self) -> Result<(), Error> {
+        self.start_pdf()?;
         let document_catalog = self.write_document_catalog()?;
         let document_info = if !self.document_info.is_empty() {
             Some(self.write_document_info()?)
@@ -622,7 +733,7 @@ impl<'a> DocumentContext<'a> {
 
         self.flush_object_stream()?;
 
-        if self.object_streams {
+        if self.resolved.object_streams {
             let mut trailer = Trailer {
                 crossref_offset: 0,
                 document_catalog,
@@ -640,5 +751,35 @@ impl<'a> DocumentContext<'a> {
 
     pub(crate) fn current_offset(&self) -> u64 {
         self.output.offset()
+    }
+}
+
+#[cfg(test)]
+mod ascii_xml_tests {
+    use super::ascii_xml;
+
+    #[test]
+    fn characters_in_text_and_values_become_references() {
+        assert_eq!(
+            ascii_xml("<a b=\"für\">€ & ä</a>").unwrap(),
+            "<a b=\"f&#xFC;r\">&#x20AC; & &#xE4;</a>"
+        );
+        assert_eq!(ascii_xml("plain <b/>").unwrap(), "plain <b/>");
+        assert_eq!(ascii_xml("<a b='x>y'>ü</a>").unwrap(), "<a b='x>y'>&#xFC;</a>");
+    }
+
+    #[test]
+    fn the_byte_order_mark_of_the_packet_is_left_out() {
+        assert_eq!(
+            ascii_xml("<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x/>").unwrap(),
+            "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x/>"
+        );
+    }
+
+    #[test]
+    fn places_without_references_are_errors() {
+        for bad in ["<ä/>", "<a ä=\"1\"/>", "<!-- ü -->", "<![CDATA[ü]]>", "<?pi ü?>"] {
+            assert!(ascii_xml(bad).is_err(), "{bad}");
+        }
     }
 }

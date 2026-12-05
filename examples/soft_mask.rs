@@ -39,7 +39,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mask = context.write_form(
         [Pt(0.0), Pt(0.0), Pt(400.0), Pt(300.0)],
         Some(TransparencyGroup::new(ColorSpace::DeviceGray)),
-        None,
         |c| {
             let shading = c.resources.add_shading(mask_shading);
             c.content.paint_shading(&shading)
@@ -58,7 +57,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut page = Page::new();
     page.set_media_box(MediaBox::new(Pt(0.0), Pt(0.0), Pt(400.0), Pt(300.0)));
-    page.add_content(&mut context, None, |c| {
+    page.add_content(&mut context, |c| {
         // stripes behind show that the mask makes the gradient transparent
         c.content.set_fill_color(ColorOperand::Gray(0.85))?;
         for i in 0..10 {

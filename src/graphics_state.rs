@@ -45,6 +45,19 @@ pub struct ExtGState {
 }
 
 impl ExtGState {
+    /// The features that writing this state to a document uses (see `DocumentContext::require`):
+    /// an opacity of 1, the blend mode `Normal` and no soft mask (`SoftMask::None`) are not
+    /// transparency.
+    pub fn features(&self) -> Vec<crate::conformance::Feature> {
+        use crate::conformance::Feature;
+        let translucent = |alpha: &Option<f64>| alpha.is_some_and(|alpha| alpha != 1.0);
+        let transparent = translucent(&self.stroke_alpha)
+            || translucent(&self.fill_alpha)
+            || self.blend_mode.is_some_and(|mode| mode != BlendMode::Normal)
+            || matches!(self.soft_mask, Some(SoftMask::Mask(_)));
+        if transparent { vec![Feature::Transparency] } else { vec![] }
+    }
+
     pub fn new() -> Self {
         Default::default()
     }
@@ -206,9 +219,7 @@ mod tests {
     fn written(object: &dyn PdfFormat) -> String {
         let mut buffer = Vec::new();
         object
-            .write(&mut Formatter {
-                writer: &mut buffer,
-            })
+            .write(&mut Formatter::new(&mut buffer))
             .unwrap();
         String::from_utf8(buffer).unwrap()
     }

@@ -58,14 +58,11 @@ impl std::ops::Sub for FontUnit {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PdfFormat)]
+#[derive(Default)]
 pub enum FontType {
     Type0,
+    #[default]
     Type1,
     TrueType,
 }
 
-impl Default for FontType {
-    fn default() -> Self {
-        FontType::Type1
-    }
-}

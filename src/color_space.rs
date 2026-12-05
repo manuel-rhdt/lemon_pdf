@@ -160,7 +160,7 @@ mod tests {
 
     fn written(value: &impl PdfFormat) -> String {
         let mut buffer = Vec::new();
-        value.write(&mut Formatter { writer: &mut buffer }).unwrap();
+        value.write(&mut Formatter::new(&mut buffer)).unwrap();
         String::from_utf8(buffer).unwrap().split_whitespace().collect::<Vec<_>>().join(" ")
     }
 

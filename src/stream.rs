@@ -20,7 +20,7 @@
 //! `IndirectObject`, but not `PdfFormat`, and are referred to with `IndirectReference<Stream<D>>`.
 
 use std::fmt;
-use std::io::{BufWriter, Cursor, Error, ErrorKind, Result, Write};
+use std::io::{BufWriter, Cursor, Error, Result, Write};
 
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -42,6 +42,9 @@ pub enum Filter {
     FlateDecode,
     /// A JPEG file.
     DCTDecode,
+    /// Data that is encoded as ASCII characters (base 85), the outermost encoding of a stream in a
+    /// file that may only have ASCII bytes.
+    ASCII85Decode,
 }
 
 impl From<StreamFilter> for Filter {
@@ -84,7 +87,7 @@ impl StreamEncoder {
             StreamEncoderType::Deflate(enc) => {
                 let encoder = enc
                     .into_inner()
-                    .map_err(|err| Error::new(ErrorKind::Other, err.to_string()))?;
+                    .map_err(|err| Error::other(err.to_string()))?;
                 (encoder.finish()?.into_inner(), Some(Filter::FlateDecode))
             }
         })
@@ -113,6 +116,8 @@ pub struct Stream<D> {
     pub dict: D,
     filter: Option<Filter>,
     bytes: Vec<u8>,
+    /// Written as it is even in a file that may only have ASCII bytes (the metadata of PDF/A).
+    keep_unfiltered: bool,
 }
 
 impl<D> Stream<D> {
@@ -122,6 +127,7 @@ impl<D> Stream<D> {
             dict,
             filter: None,
             bytes,
+            keep_unfiltered: false,
         }
     }
 
@@ -133,6 +139,7 @@ impl<D> Stream<D> {
             dict,
             filter: Some(Filter::FlateDecode),
             bytes: encoder.finish()?,
+            keep_unfiltered: false,
         })
     }
 
@@ -143,6 +150,7 @@ impl<D> Stream<D> {
             dict,
             filter: Some(filter),
             bytes,
+            keep_unfiltered: false,
         }
     }
 
@@ -153,7 +161,15 @@ impl<D> Stream<D> {
             dict,
             filter,
             bytes,
+            keep_unfiltered: false,
         })
+    }
+
+    /// The stream is written as it is even if the file may only have ASCII bytes: for data that
+    /// has to be readable as it is, and is ASCII already.
+    pub(crate) fn keep_unfiltered(mut self) -> Self {
+        self.keep_unfiltered = true;
+        self
     }
 
     /// The (encoded) data of the stream.
@@ -180,15 +196,62 @@ impl<D: PdfDictionary + fmt::Debug> IndirectObject for Stream<D> {
     const IS_STREAM: bool = true;
 
     fn write_indirect(&self, f: &mut Formatter) -> Result<()> {
+        // in a file that may only have ASCII bytes the data is encoded in base 85 on top of the
+        // filter that it has (which `DecodeParms` of the dictionary knows, see `Formatter::ascii`)
+        let ascii = f.ascii && !self.keep_unfiltered;
+        let encoded;
+        let bytes = if ascii {
+            encoded = ascii85_encode(&self.bytes);
+            &encoded
+        } else {
+            &self.bytes
+        };
         let mut dict = self.dict.write_entries(f.format_dictionary());
-        if let Some(filter) = &self.filter {
-            dict = dict.key_value("Filter", filter);
+        match (&self.filter, ascii) {
+            (Some(filter), true) => dict = dict.key_value("Filter", &[Filter::ASCII85Decode, *filter]),
+            (None, true) => dict = dict.key_value("Filter", &Filter::ASCII85Decode),
+            (Some(filter), false) => dict = dict.key_value("Filter", filter),
+            (None, false) => {}
         }
-        dict.key_value("Length", &self.bytes.len()).finish()?;
+        dict.key_value("Length", &bytes.len()).finish()?;
         write!(f, "\nstream\n")?;
-        f.write_all(&self.bytes)?;
+        f.write_all(bytes)?;
         write!(f, "\nendstream")
     }
+}
+
+/// How many encoded characters of a line of ASCII85 data.
+const ASCII85_LINE: usize = 75;
+
+/// The data in base 85 (ISO 32000-1, 7.4.3), ending with `~>`, in lines of at most 75 characters.
+/// (The shortcut `z` for four zero bytes is not used.)
+pub(crate) fn ascii85_encode(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() / 4 * 5 + data.len() / 60 + 8);
+    let mut column = 0;
+    let mut push = |out: &mut Vec<u8>, byte: u8| {
+        if column == ASCII85_LINE {
+            out.push(b'\n');
+            column = 0;
+        }
+        out.push(byte);
+        column += 1;
+    };
+    for chunk in data.chunks(4) {
+        let mut group = [0u8; 4];
+        group[..chunk.len()].copy_from_slice(chunk);
+        let mut value = u32::from_be_bytes(group);
+        let mut digits = [0u8; 5];
+        for digit in digits.iter_mut().rev() {
+            *digit = (value % 85) as u8 + b'!';
+            value /= 85;
+        }
+        // a last group of n bytes has n + 1 characters
+        for &digit in &digits[..chunk.len() + 1] {
+            push(&mut out, digit);
+        }
+    }
+    out.extend_from_slice(b"~>");
+    out
 }
 
 #[cfg(test)]
@@ -200,9 +263,7 @@ mod tests {
     fn written(object: &impl IndirectObject) -> Vec<u8> {
         let mut buffer = Vec::new();
         object
-            .write_indirect(&mut Formatter {
-                writer: &mut buffer,
-            })
+            .write_indirect(&mut Formatter::new(&mut buffer))
             .unwrap();
         buffer
     }
@@ -222,6 +283,69 @@ mod tests {
             written(&stream),
             b"<< /Filter /DCTDecode\n/Length 2\n>>\nstream\n\x01\x02\nendstream".to_vec()
         );
+    }
+
+    #[test]
+    fn ascii85_matches_the_known_encodings() {
+        // from the Adobe specification and the usual test strings
+        assert_eq!(ascii85_encode(b""), b"~>".to_vec());
+        assert_eq!(ascii85_encode(b"Man "), b"9jqo^~>".to_vec());
+        assert_eq!(ascii85_encode(b"Man is distinguished"), b"9jqo^BlbD-BleB1DJ+*+F(f,q~>".to_vec());
+        // a short last group
+        assert_eq!(ascii85_encode(b"M"), b"9`~>".to_vec());
+        assert_eq!(ascii85_encode(b"Ma"), b"9jn~>".to_vec());
+        assert_eq!(ascii85_encode(b"Man"), b"9jqo~>".to_vec());
+        assert_eq!(ascii85_encode(&[0, 0, 0, 0]), b"!!!!!~>".to_vec());
+        assert_eq!(ascii85_encode(&[255; 4]), b"s8W-!~>".to_vec());
+    }
+
+    #[test]
+    fn ascii85_lines_are_short_and_decode_back() {
+        let data: Vec<u8> = (0..1000u32).map(|i| (i * 7 % 256) as u8).collect();
+        let encoded = ascii85_encode(&data);
+        assert!(encoded.is_ascii());
+        assert!(encoded.split(|b| *b == b'\n').all(|line| line.len() <= 77));
+        assert_eq!(ascii85_decode(&encoded), data);
+    }
+
+    /// A decoder for the tests.
+    fn ascii85_decode(encoded: &[u8]) -> Vec<u8> {
+        let digits: Vec<u8> = encoded
+            .iter()
+            .copied()
+            .take_while(|b| *b != b'~')
+            .filter(|b| !b.is_ascii_whitespace())
+            .collect();
+        let mut out = Vec::new();
+        for chunk in digits.chunks(5) {
+            let mut value = 0u64;
+            for i in 0..5 {
+                value = value * 85 + u64::from(chunk.get(i).map_or(84, |d| d - b'!'));
+            }
+            out.extend_from_slice(&(value as u32).to_be_bytes()[..chunk.len() - 1]);
+        }
+        out
+    }
+
+    #[test]
+    fn streams_are_base_85_encoded_in_ascii_files() {
+        let stream = Stream::new(Dictionary::new(), b"Man ".to_vec());
+        let mut buffer = Vec::new();
+        stream.write_indirect(&mut Formatter::new(&mut buffer).with_ascii(true)).unwrap();
+        assert_eq!(
+            String::from_utf8(buffer).unwrap(),
+            "<< /Filter /ASCII85Decode\n/Length 7\n>>\nstream\n9jqo^~>\nendstream"
+        );
+        // and on top of the filter that the stream has
+        let stream = Stream::with_encoded_data(Dictionary::new(), Filter::DCTDecode, vec![0, 0, 0, 0]);
+        let mut buffer = Vec::new();
+        stream.write_indirect(&mut Formatter::new(&mut buffer).with_ascii(true)).unwrap();
+        assert!(String::from_utf8(buffer).unwrap().starts_with("<< /Filter [ /ASCII85Decode /DCTDecode ]\n/Length 7"));
+        // unless it has to stay as it is
+        let stream = Stream::new(Dictionary::new(), b"x".to_vec()).keep_unfiltered();
+        let mut buffer = Vec::new();
+        stream.write_indirect(&mut Formatter::new(&mut buffer).with_ascii(true)).unwrap();
+        assert_eq!(buffer, b"<< /Length 1\n>>\nstream\nx\nendstream".to_vec());
     }
 
     #[test]

@@ -11,6 +11,7 @@
 //    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
+#![doc = include_str!("../README.md")]
 #![deny(missing_debug_implementations)]
 
 #[macro_use]
@@ -19,6 +20,7 @@ extern crate derive_more;
 pub mod annotation;
 pub mod array;
 pub mod color_space;
+pub mod conformance;
 pub mod content;
 mod crossref;
 pub mod dictionary;
@@ -42,6 +44,7 @@ pub mod stream;
 pub mod structure_tree;
 mod trailer;
 pub mod viewer_preferences;
+pub mod xmp;
 
 pub use self::content::{Matrix, Pt};
 pub use self::object::{IndirectObject, PdfDictionary, PdfFormat};
@@ -70,9 +73,7 @@ mod tests {
         link.contents = Some(TextString("Beispiel für einen Link".to_owned()));
         let link = Annotation::Link(link);
         let mut buffer = Vec::new();
-        let mut formatter = crate::object::Formatter {
-            writer: &mut buffer,
-        };
+        let mut formatter = crate::object::Formatter::new(&mut buffer);
         link.write(&mut formatter).unwrap();
         let output = String::from_utf8(buffer).unwrap();
         assert!(output.contains("/Subtype /Link"), "output was: {}", output);
@@ -96,9 +97,7 @@ mod tests {
             }),
         ));
         let mut buffer = Vec::new();
-        let mut formatter = crate::object::Formatter {
-            writer: &mut buffer,
-        };
+        let mut formatter = crate::object::Formatter::new(&mut buffer);
         link.write(&mut formatter).unwrap();
         let output = String::from_utf8(buffer).unwrap();
         assert!(output.contains("/S /GoTo"), "output was: {}", output);
