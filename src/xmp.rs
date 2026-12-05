@@ -206,6 +206,7 @@ mod tests {
         assert!("4b".parse::<PdfALevel>().is_err());
         assert!("2bb".parse::<PdfALevel>().is_err());
         assert!("2".parse::<PdfALevel>().is_err());
-        assert!(PdfALevel::new(PdfAPart::Part1, PdfAConformance::U).is_err());
+        assert_eq!(PdfALevel::Pdfa2b.part(), PdfAPart::Part2);
+        const _: () = assert!(matches!(PdfALevel::Pdfa3u.conformance(), PdfAConformance::U));
     }
 }

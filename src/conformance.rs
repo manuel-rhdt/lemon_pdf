@@ -56,28 +56,24 @@ pub enum PdfAConformance {
     U,
 }
 
-/// A part of PDF/A with a conformance level, like `PDF/A-2b`. This is what the XMP metadata of a
-/// file says (`pdfaid:part` and `pdfaid:conformance`).
+/// A part of PDF/A with a conformance level, like `PDF/A-2b`: the levels that the standard has, so
+/// that no other combination can be made (part 1 has no level U). This is what the XMP metadata of
+/// a file says (`pdfaid:part` and `pdfaid:conformance`).
+///
+/// ```compile_fail
+/// let _ = lemon_pdf::conformance::PdfALevel::Pdfa1u;
+/// ```
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub struct PdfALevel {
-    part: PdfAPart,
-    conformance: PdfAConformance,
+pub enum PdfALevel {
+    Pdfa1a,
+    Pdfa1b,
+    Pdfa2a,
+    Pdfa2b,
+    Pdfa2u,
+    Pdfa3a,
+    Pdfa3b,
+    Pdfa3u,
 }
-
-/// A conformance level that the part does not have (level U of part 1).
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct InvalidPdfALevel {
-    pub part: PdfAPart,
-    pub conformance: PdfAConformance,
-}
-
-impl fmt::Display for InvalidPdfALevel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} has no level {}", self.part, self.conformance)
-    }
-}
-
-impl std::error::Error for InvalidPdfALevel {}
 
 impl fmt::Display for PdfAConformance {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -90,33 +86,33 @@ impl fmt::Display for PdfAConformance {
 }
 
 impl PdfALevel {
-    /// The level `conformance` of `part`. Part 1 has the levels A and B only.
-    pub fn new(part: PdfAPart, conformance: PdfAConformance) -> Result<Self, InvalidPdfALevel> {
-        if part == PdfAPart::Part1 && conformance == PdfAConformance::U {
-            return Err(InvalidPdfALevel { part, conformance });
+    pub const fn part(self) -> PdfAPart {
+        match self {
+            PdfALevel::Pdfa1a | PdfALevel::Pdfa1b => PdfAPart::Part1,
+            PdfALevel::Pdfa2a | PdfALevel::Pdfa2b | PdfALevel::Pdfa2u => PdfAPart::Part2,
+            PdfALevel::Pdfa3a | PdfALevel::Pdfa3b | PdfALevel::Pdfa3u => PdfAPart::Part3,
         }
-        Ok(PdfALevel { part, conformance })
     }
 
-    pub fn part(self) -> PdfAPart {
-        self.part
-    }
-
-    pub fn conformance(self) -> PdfAConformance {
-        self.conformance
+    pub const fn conformance(self) -> PdfAConformance {
+        match self {
+            PdfALevel::Pdfa1a | PdfALevel::Pdfa2a | PdfALevel::Pdfa3a => PdfAConformance::A,
+            PdfALevel::Pdfa1b | PdfALevel::Pdfa2b | PdfALevel::Pdfa3b => PdfAConformance::B,
+            PdfALevel::Pdfa2u | PdfALevel::Pdfa3u => PdfAConformance::U,
+        }
     }
 
     /// Whether the level needs a tagged PDF (level A). The writer does not check that the
     /// document has a structure tree.
-    pub fn needs_tags(self) -> bool {
-        self.conformance == PdfAConformance::A
+    pub const fn needs_tags(self) -> bool {
+        matches!(self.conformance(), PdfAConformance::A)
     }
 }
 
 impl fmt::Display for PdfALevel {
     /// As the standard says it: `PDF/A-2b`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", self.part, self.conformance.to_string().to_ascii_lowercase())
+        write!(f, "{}{}", self.part(), self.conformance().to_string().to_ascii_lowercase())
     }
 }
 
@@ -143,7 +139,17 @@ impl std::str::FromStr for PdfALevel {
         if chars.next().is_some() {
             return Err(format!("`{text}` is not a level of PDF/A (1a, 1b, 2a, 2b, 2u, 3a, 3b or 3u)"));
         }
-        PdfALevel::new(part, conformance).map_err(|error| error.to_string())
+        Ok(match (part, conformance) {
+            (PdfAPart::Part1, PdfAConformance::A) => PdfALevel::Pdfa1a,
+            (PdfAPart::Part1, PdfAConformance::B) => PdfALevel::Pdfa1b,
+            (PdfAPart::Part1, PdfAConformance::U) => return Err(format!("`{text}`: PDF/A-1 has no level U (1a or 1b)")),
+            (PdfAPart::Part2, PdfAConformance::A) => PdfALevel::Pdfa2a,
+            (PdfAPart::Part2, PdfAConformance::B) => PdfALevel::Pdfa2b,
+            (PdfAPart::Part2, PdfAConformance::U) => PdfALevel::Pdfa2u,
+            (PdfAPart::Part3, PdfAConformance::A) => PdfALevel::Pdfa3a,
+            (PdfAPart::Part3, PdfAConformance::B) => PdfALevel::Pdfa3b,
+            (PdfAPart::Part3, PdfAConformance::U) => PdfALevel::Pdfa3u,
+        })
     }
 }
 
