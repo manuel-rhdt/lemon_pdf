@@ -92,7 +92,10 @@ impl SimpleFont {
 }
 
 impl BuiltInFont {
+    /// The font dictionary of the font. The font program is not in the file, so a document of PDF/A
+    /// cannot have it (`DocumentContext::require` says so).
     pub fn font(self, context: &mut DocumentContext) -> Result<SimpleFont> {
+        context.require(crate::conformance::Feature::UnembeddedFont)?;
         let metrics = self.metrics();
 
         let flags = match metrics.family_name {

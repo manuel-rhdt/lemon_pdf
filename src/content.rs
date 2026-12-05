@@ -375,7 +375,7 @@ impl<'a, 'doc> PageContext<'a, 'doc> {
     /// Writes the content of the page: its content stream, and its resources.
     pub(crate) fn finish(self, page: &mut Page) -> Result<()> {
         let PageContext { content, resources, pdf_context } = self;
-        page.resources = Some(resources.into_dictionary());
+        page.resources = Some(resources.into_dictionary(pdf_context)?);
         let content_stream = Stream::from_encoder(ContentStreamDict {}, content.into_encoder())?;
         let content_stream_ref = pdf_context.write_object(content_stream)?;
         page.contents = vec![content_stream_ref];
@@ -406,7 +406,7 @@ impl<'doc> DocumentContext<'doc> {
             bbox,
             x_step,
             y_step,
-            resources: resources.into_dictionary(),
+            resources: resources.into_dictionary(self)?,
             matrix: Some(matrix),
         };
         self.write_object(Stream::from_encoder(dict, content.into_encoder())?)
@@ -425,13 +425,16 @@ impl<'doc> DocumentContext<'doc> {
         stream_filter: Option<StreamFilter>,
         content: impl FnOnce(&mut PageContext<'_, 'doc>) -> Result<()>,
     ) -> Result<IndirectReference<FormXObject>> {
+        if group.is_some() {
+            self.require(crate::conformance::Feature::Transparency)?;
+        }
         let mut context = PageContext::new(self, stream_filter);
         content(&mut context)?;
         let PageContext { content, resources, .. } = context;
         let dict = FormDict {
             bbox,
             matrix: None,
-            resources: resources.into_dictionary(),
+            resources: resources.into_dictionary(self)?,
             group,
         };
         self.write_object(Stream::from_encoder(dict, content.into_encoder())?)
@@ -441,6 +444,9 @@ impl<'doc> DocumentContext<'doc> {
 impl PageContext<'_, '_> {
     /// Adds `state` to the resources and applies it (`gs` operator).
     pub fn apply_ext_gstate(&mut self, state: crate::graphics_state::ExtGState) -> Result<()> {
+        for feature in state.features() {
+            self.pdf_context.require(feature)?;
+        }
         let key = self.resources.add_ext_gstate(state);
         self.content.set_ext_gstate(&key)
     }

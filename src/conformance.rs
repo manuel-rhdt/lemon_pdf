@@ -1,0 +1,203 @@
+//! The features of PDF that depend on the version of the file or on the standard (PDF/A) that it
+//! conforms to, and the errors that writing them gives.
+//!
+//! The rules are in one place: [`Feature::min_version`] and [`Feature::pdfa_reason`]. The code that
+//! writes a feature calls [`DocumentContext::require`] with it first (there is no magic: grep for
+//! `require(`), and a feature that the document may not have is an error of the kind
+//! [`ConformanceError`], so that no file is written with it. The check is on what is *written*:
+//! rules about what a document *lacks* (the fonts have to be embedded, a document with device
+//! colours has an output intent) are not checked by it.
+//!
+//! The errors are `std::io::Error`s of kind `InvalidInput`, like the others of the writer;
+//! `io::Error::get_ref` and `downcast_ref::<ConformanceError>()` get the details. Writing stops at
+//! the error, so the file is incomplete: write to a buffer if you want none in that case.
+
+use std::fmt;
+
+use crate::document::Version;
+use crate::DocumentContext;
+
+/// A part of the PDF/A standard (ISO 19005) that a document is written for.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PdfAPart {
+    /// ISO 19005-1: based on PDF 1.4, without transparency.
+    Part1,
+    /// ISO 19005-2: based on PDF 1.7.
+    Part2,
+    /// ISO 19005-3: like part 2, with embedded files.
+    Part3,
+}
+
+impl fmt::Display for PdfAPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PDF/A-{}", match self { PdfAPart::Part1 => 1, PdfAPart::Part2 => 2, PdfAPart::Part3 => 3 })
+    }
+}
+
+/// Something that a document can have that not every version or standard allows.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Feature {
+    /// Constant opacity other than 1, a blend mode other than `Normal`, a soft mask,
+    /// a transparency group or an image with an alpha channel.
+    Transparency,
+    /// Objects stored in object streams, with a cross-reference stream.
+    ObjectStreams,
+    /// A font whose program is not in the file (the 14 standard fonts of `BuiltInFont`).
+    UnembeddedFont,
+}
+
+impl Feature {
+    /// The name that the errors give.
+    pub fn name(self) -> &'static str {
+        match self {
+            Feature::Transparency => "transparency",
+            Feature::ObjectStreams => "object streams",
+            Feature::UnembeddedFont => "a font that is not embedded",
+        }
+    }
+
+    /// The first version of PDF that has the feature.
+    pub fn min_version(self) -> Version {
+        match self {
+            Feature::Transparency => Version::Pdf1_4,
+            Feature::ObjectStreams => Version::Pdf1_5,
+            Feature::UnembeddedFont => Version::Pdf1_4,
+        }
+    }
+
+    /// Why `part` does not allow the feature, or `None` if it does.
+    pub fn pdfa_reason(self, part: PdfAPart) -> Option<&'static str> {
+        match (self, part) {
+            // ISO 19005-1, 6.4
+            (Feature::Transparency, PdfAPart::Part1) => Some("ISO 19005-1, 6.4 forbids transparency"),
+            // ISO 19005-1, 6.1.4
+            (Feature::ObjectStreams, PdfAPart::Part1) => {
+                Some("ISO 19005-1, 6.1.4 forbids object streams and cross-reference streams")
+            }
+            // ISO 19005-1, 6.3.4, and the same in the later parts
+            (Feature::UnembeddedFont, _) => Some("all fonts have to be embedded (ISO 19005, 6.3.4 / 6.2.11.4.1)"),
+            _ => None,
+        }
+    }
+}
+
+/// Why a feature may not be written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConformanceError {
+    /// The version of the file is older than the one that has the feature.
+    Version { feature: Feature, required: Version, actual: Version },
+    /// The standard that the file is written for does not allow the feature.
+    PdfA { feature: Feature, part: PdfAPart, reason: &'static str },
+}
+
+impl fmt::Display for ConformanceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConformanceError::Version { feature, required, actual } => {
+                write!(f, "{} needs PDF {}, the file is PDF {}", feature.name(), required, actual)
+            }
+            ConformanceError::PdfA { feature, part, reason } => {
+                write!(f, "{} is not allowed in {}: {}", feature.name(), part, reason)
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConformanceError {}
+
+impl From<ConformanceError> for std::io::Error {
+    fn from(error: ConformanceError) -> Self {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, error)
+    }
+}
+
+impl<'a> DocumentContext<'a> {
+    /// Declares that the document is written for `part` of PDF/A: from now on the features that
+    /// the part does not allow are errors. For part 1 object streams are switched off.
+    ///
+    /// This does not write anything (the XMP metadata and the output intent are the caller's:
+    /// see `set_metadata` and `add_output_intent`) and does not check what is already written.
+    pub fn set_pdfa(&mut self, part: PdfAPart) {
+        self.pdfa = Some(part);
+        if Feature::ObjectStreams.pdfa_reason(part).is_some() {
+            self.object_streams = false;
+        }
+    }
+
+    /// The part of PDF/A that the document is written for, if it is.
+    pub fn pdfa(&self) -> Option<PdfAPart> {
+        self.pdfa
+    }
+
+    /// Fails if the version of the file or the PDF/A part of the document does not allow `feature`.
+    /// Call it before writing anything that has the feature.
+    pub fn require(&self, feature: Feature) -> std::io::Result<()> {
+        let required = feature.min_version();
+        if self.version < required {
+            return Err(ConformanceError::Version { feature, required, actual: self.version }.into());
+        }
+        if let Some(part) = self.pdfa {
+            if let Some(reason) = feature.pdfa_reason(part) {
+                return Err(ConformanceError::PdfA { feature, part, reason }.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context(version: Version) -> DocumentContext<'static> {
+        DocumentContext::with_writer(Vec::new(), version).unwrap()
+    }
+
+    fn error(result: std::io::Result<()>) -> ConformanceError {
+        result.unwrap_err().get_ref().unwrap().downcast_ref::<ConformanceError>().unwrap().clone()
+    }
+
+    #[test]
+    fn nothing_is_required_of_a_plain_pdf_17() {
+        let context = context(Version::Pdf1_7);
+        context.require(Feature::Transparency).unwrap();
+        context.require(Feature::ObjectStreams).unwrap();
+        context.require(Feature::UnembeddedFont).unwrap();
+    }
+
+    #[test]
+    fn the_version_gates_the_features() {
+        let context = context(Version::Pdf1_4);
+        context.require(Feature::Transparency).unwrap();
+        assert!(matches!(error(context.require(Feature::ObjectStreams)), ConformanceError::Version { .. }));
+        assert!(!context.object_streams, "object streams are off before PDF 1.5");
+    }
+
+    #[test]
+    fn pdfa1_forbids_transparency_and_object_streams() {
+        let mut context = context(Version::Pdf1_7);
+        context.set_pdfa(PdfAPart::Part1);
+        assert!(!context.object_streams);
+        assert!(matches!(error(context.require(Feature::Transparency)), ConformanceError::PdfA { part: PdfAPart::Part1, .. }));
+        assert!(context.require(Feature::ObjectStreams).is_err());
+    }
+
+    #[test]
+    fn pdfa2_allows_transparency() {
+        let mut context = context(Version::Pdf1_7);
+        context.set_pdfa(PdfAPart::Part2);
+        assert!(context.object_streams);
+        context.require(Feature::Transparency).unwrap();
+        context.require(Feature::ObjectStreams).unwrap();
+    }
+
+    #[test]
+    fn every_pdfa_part_forbids_unembedded_fonts() {
+        for part in [PdfAPart::Part1, PdfAPart::Part2, PdfAPart::Part3] {
+            let mut context = context(Version::Pdf1_7);
+            context.set_pdfa(part);
+            assert!(context.require(Feature::UnembeddedFont).is_err(), "{part}");
+        }
+    }
+}

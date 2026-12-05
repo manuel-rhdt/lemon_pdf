@@ -159,14 +159,20 @@ impl Resources {
         key
     }
 
-    pub(crate) fn into_dictionary(self) -> ResourceDictionary {
-        ResourceDictionary {
+    /// The resource dictionary, after checking that the document may have everything in it.
+    pub(crate) fn into_dictionary(self, context: &crate::DocumentContext) -> std::io::Result<ResourceDictionary> {
+        for (state, _) in &self.ext_g_states {
+            for feature in state.features() {
+                context.require(feature)?;
+            }
+        }
+        Ok(ResourceDictionary {
             font: by_name(self.fonts, |key| key.0),
             x_object: by_name(self.x_objects, |key| key.0),
             ext_g_state: self.ext_g_states.into_iter().map(|(state, key)| (key.0, state)).collect(),
             shading: self.shadings.into_iter().map(|(shading, key)| (key.0, shading)).collect(),
             pattern: self.patterns.into_iter().map(|(pattern, key)| (key.0, pattern)).collect(),
             color_space: self.color_spaces.into_iter().map(|(space, key)| (key, space)).collect(),
-        }
+        })
     }
 }

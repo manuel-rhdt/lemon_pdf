@@ -34,16 +34,30 @@ use log::error;
 /// The document information dictionary, like `Title`, `Author` or `Subject`.
 pub type DocumentInfo = BTreeMap<String, TextString>;
 
-#[derive(Debug, Copy, Clone)]
+/// The version of PDF that a file is written as. The versions are ordered: a later one has
+/// everything that the earlier ones have.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Version {
+    Pdf1_4,
+    Pdf1_5,
+    Pdf1_6,
     Pdf1_7,
 }
 
 impl Version {
     fn header(self) -> &'static str {
         match self {
+            Version::Pdf1_4 => "%PDF-1.4",
+            Version::Pdf1_5 => "%PDF-1.5",
+            Version::Pdf1_6 => "%PDF-1.6",
             Version::Pdf1_7 => "%PDF-1.7",
         }
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.header()["%PDF-".len()..])
     }
 }
 
@@ -183,6 +197,8 @@ pub struct DocumentContext<'a> {
     /// Store small non-stream objects in compressed object streams and write a
     /// cross-reference stream instead of a cross-reference table. Enabled by default.
     pub object_streams: bool,
+    /// The part of PDF/A that the document is written for (see `set_pdfa`).
+    pub(crate) pdfa: Option<crate::conformance::PdfAPart>,
     /// Objects (number, serialized bytes) waiting to be written into an object stream.
     pending_objects: Vec<(u32, Vec<u8>)>,
     pending_bytes: usize,
@@ -215,7 +231,9 @@ impl<'a> DocumentContext<'a> {
             document_info: Default::default(),
             dangling_references: Default::default(),
             icc_profiles: Default::default(),
-            object_streams: true,
+            // object streams are a feature of PDF 1.5
+            object_streams: version >= Version::Pdf1_5,
+            pdfa: None,
             pending_objects: Vec::new(),
             pending_bytes: 0,
         };
@@ -281,6 +299,8 @@ impl<'a> DocumentContext<'a> {
         object.write_indirect(&mut Formatter { writer: &mut bytes })?;
 
         if self.object_streams && reference.1 == 0 && !T::IS_STREAM {
+            // `object_streams` is a public field: it can have been set after `set_pdfa`
+            self.require(crate::conformance::Feature::ObjectStreams)?;
             self.pending_bytes += bytes.len();
             self.pending_objects.push((reference.0 as u32, bytes));
             if self.pending_objects.len() >= OBJECT_STREAM_MAX_OBJECTS
@@ -623,6 +643,7 @@ impl<'a> DocumentContext<'a> {
         self.flush_object_stream()?;
 
         if self.object_streams {
+            self.require(crate::conformance::Feature::ObjectStreams)?;
             let mut trailer = Trailer {
                 crossref_offset: 0,
                 document_catalog,

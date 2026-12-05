@@ -494,6 +494,7 @@ impl<'a> DocumentContext<'a> {
     pub fn write_image(&mut self, image: Image) -> Result<IndirectReference<ImageXObject>> {
         let soft_mask = match &image.alpha {
             Some(alpha) => {
+                self.require(crate::conformance::Feature::Transparency)?;
                 let dict = SoftMaskDict {
                     width: image.width,
                     height: image.height,
