@@ -112,17 +112,91 @@ impl From<ConformanceError> for std::io::Error {
     }
 }
 
+impl Feature {
+    /// Whether a file of `version`, written for `pdfa` (if it is), may have the feature.
+    pub fn check(self, version: Version, pdfa: Option<PdfAPart>) -> Result<(), ConformanceError> {
+        let required = self.min_version();
+        if version < required {
+            return Err(ConformanceError::Version { feature: self, required, actual: version });
+        }
+        if let Some(part) = pdfa {
+            if let Some(reason) = self.pdfa_reason(part) {
+                return Err(ConformanceError::PdfA { feature: self, part, reason });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A choice about how the file is written, as the caller states it.
+///
+/// `Auto` lets the writer pick: it takes the feature when the version and the standard of the
+/// document allow it. `On` and `Off` are decisions: `On` for a feature that is not allowed is an
+/// error (see [`WriteOptions`]), `Off` never is.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash)]
+pub enum Choice {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+/// The choices about how a document is written that do not change what it says.
+///
+/// The options are what the caller asked for; what is written follows from them and from the
+/// version and the PDF/A part of the document (the `DocumentContext::object_streams` and so on
+/// give the result). A combination that cannot be written is an error when it is set, not when
+/// the file is written: `set_options` and `set_pdfa` both fail and leave the document as it was.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WriteOptions {
+    /// Store small objects in object streams and write a cross-reference stream.
+    pub object_streams: Choice,
+}
+
+impl Choice {
+    /// What the choice comes to for `feature`.
+    fn resolve(self, feature: Feature, version: Version, pdfa: Option<PdfAPart>) -> Result<bool, ConformanceError> {
+        match self {
+            Choice::Off => Ok(false),
+            Choice::On => feature.check(version, pdfa).map(|()| true),
+            Choice::Auto => Ok(feature.check(version, pdfa).is_ok()),
+        }
+    }
+}
+
+/// What the options come to for a document.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) struct Resolved {
+    pub object_streams: bool,
+}
+
+impl WriteOptions {
+    /// Sets whether objects are stored in object streams.
+    pub fn with_object_streams(mut self, choice: Choice) -> Self {
+        self.object_streams = choice;
+        self
+    }
+
+    pub(crate) fn resolve(&self, version: Version, pdfa: Option<PdfAPart>) -> Result<Resolved, ConformanceError> {
+        Ok(Resolved { object_streams: self.object_streams.resolve(Feature::ObjectStreams, version, pdfa)? })
+    }
+}
+
 impl<'a> DocumentContext<'a> {
     /// Declares that the document is written for `part` of PDF/A: from now on the features that
-    /// the part does not allow are errors. For part 1 object streams are switched off.
+    /// the part does not allow are errors, and the choices that are `Auto` are made as the part
+    /// allows (object streams are off for part 1).
     ///
-    /// This does not write anything (the XMP metadata and the output intent are the caller's:
-    /// see `set_metadata` and `add_output_intent`) and does not check what is already written.
-    pub fn set_pdfa(&mut self, part: PdfAPart) {
+    /// Fails, and changes nothing, if an option has been set to a value that the part does not
+    /// allow. This does not write anything (the XMP metadata and the output intent are the
+    /// caller's: see `set_metadata` and `add_output_intent`) and does not check what is already
+    /// written.
+    pub fn set_pdfa(&mut self, part: PdfAPart) -> std::io::Result<()> {
+        let resolved = self.options.resolve(self.version, Some(part))?;
         self.pdfa = Some(part);
-        if Feature::ObjectStreams.pdfa_reason(part).is_some() {
-            self.object_streams = false;
-        }
+        self.resolved = resolved;
+        Ok(())
     }
 
     /// The part of PDF/A that the document is written for, if it is.
@@ -130,19 +204,34 @@ impl<'a> DocumentContext<'a> {
         self.pdfa
     }
 
+    /// Sets the options. Fails, and changes nothing, if they ask for something that the version
+    /// or the PDF/A part of the document does not allow.
+    pub fn set_options(&mut self, options: WriteOptions) -> std::io::Result<()> {
+        self.resolved = options.resolve(self.version, self.pdfa)?;
+        self.options = options;
+        Ok(())
+    }
+
+    /// The options as they were set.
+    pub fn options(&self) -> WriteOptions {
+        self.options
+    }
+
+    /// Whether the objects are stored in object streams (with a cross-reference stream).
+    pub fn object_streams(&self) -> bool {
+        self.resolved.object_streams
+    }
+
     /// Fails if the version of the file or the PDF/A part of the document does not allow `feature`.
     /// Call it before writing anything that has the feature.
     pub fn require(&self, feature: Feature) -> std::io::Result<()> {
-        let required = feature.min_version();
-        if self.version < required {
-            return Err(ConformanceError::Version { feature, required, actual: self.version }.into());
-        }
-        if let Some(part) = self.pdfa {
-            if let Some(reason) = feature.pdfa_reason(part) {
-                return Err(ConformanceError::PdfA { feature, part, reason }.into());
-            }
-        }
-        Ok(())
+        Ok(feature.check(self.version, self.pdfa)?)
+    }
+
+    /// Whether the version of the file and the PDF/A part of the document allow `feature`: the
+    /// question to ask before choosing how to draw something, where `require` is what fails.
+    pub fn allows(&self, feature: Feature) -> bool {
+        feature.check(self.version, self.pdfa).is_ok()
     }
 }
 
@@ -171,14 +260,14 @@ mod tests {
         let context = context(Version::Pdf1_4);
         context.require(Feature::Transparency).unwrap();
         assert!(matches!(error(context.require(Feature::ObjectStreams)), ConformanceError::Version { .. }));
-        assert!(!context.object_streams, "object streams are off before PDF 1.5");
+        assert!(!context.object_streams(), "object streams are off before PDF 1.5");
     }
 
     #[test]
     fn pdfa1_forbids_transparency_and_object_streams() {
         let mut context = context(Version::Pdf1_7);
-        context.set_pdfa(PdfAPart::Part1);
-        assert!(!context.object_streams);
+        context.set_pdfa(PdfAPart::Part1).unwrap();
+        assert!(!context.object_streams());
         assert!(matches!(error(context.require(Feature::Transparency)), ConformanceError::PdfA { part: PdfAPart::Part1, .. }));
         assert!(context.require(Feature::ObjectStreams).is_err());
     }
@@ -186,8 +275,8 @@ mod tests {
     #[test]
     fn pdfa2_allows_transparency() {
         let mut context = context(Version::Pdf1_7);
-        context.set_pdfa(PdfAPart::Part2);
-        assert!(context.object_streams);
+        context.set_pdfa(PdfAPart::Part2).unwrap();
+        assert!(context.object_streams());
         context.require(Feature::Transparency).unwrap();
         context.require(Feature::ObjectStreams).unwrap();
     }
@@ -196,8 +285,40 @@ mod tests {
     fn every_pdfa_part_forbids_unembedded_fonts() {
         for part in [PdfAPart::Part1, PdfAPart::Part2, PdfAPart::Part3] {
             let mut context = context(Version::Pdf1_7);
-            context.set_pdfa(part);
+            context.set_pdfa(part).unwrap();
             assert!(context.require(Feature::UnembeddedFont).is_err(), "{part}");
         }
+    }
+
+    #[test]
+    fn auto_follows_the_document_and_explicit_choices_are_checked() {
+        let mut context = context(Version::Pdf1_7);
+        assert!(context.object_streams());
+        context.set_options(WriteOptions { object_streams: Choice::Off }).unwrap();
+        assert!(!context.object_streams());
+        // an explicit `On` that the part does not allow is refused, and nothing changes
+        context.set_options(WriteOptions { object_streams: Choice::On }).unwrap();
+        let before = context.options();
+        assert!(context.set_pdfa(PdfAPart::Part1).is_err());
+        assert_eq!(context.pdfa(), None);
+        assert_eq!(context.options(), before);
+        assert!(context.object_streams());
+        // the same in the other order
+        let mut context = self::context(Version::Pdf1_7);
+        context.set_pdfa(PdfAPart::Part1).unwrap();
+        assert!(matches!(
+            error(context.set_options(WriteOptions { object_streams: Choice::On })),
+            ConformanceError::PdfA { feature: Feature::ObjectStreams, .. }
+        ));
+        assert!(!context.object_streams());
+    }
+
+    #[test]
+    fn the_pdfa_part_can_be_changed_and_auto_follows() {
+        let mut context = context(Version::Pdf1_7);
+        context.set_pdfa(PdfAPart::Part1).unwrap();
+        assert!(!context.object_streams());
+        context.set_pdfa(PdfAPart::Part2).unwrap();
+        assert!(context.object_streams());
     }
 }

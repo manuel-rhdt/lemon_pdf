@@ -194,9 +194,10 @@ pub struct DocumentContext<'a> {
     dangling_references: HashSet<RawIndirectReference>,
     /// The ICC profiles that were written, by the key that `icc_color_space` was given.
     icc_profiles: std::collections::HashMap<String, IndirectReference<Stream<IccProfileDict>>>,
-    /// Store small non-stream objects in compressed object streams and write a
-    /// cross-reference stream instead of a cross-reference table. Enabled by default.
-    pub object_streams: bool,
+    /// What the caller asked for (see `set_options`).
+    pub(crate) options: crate::conformance::WriteOptions,
+    /// What the options and the document (version, PDF/A part) come to.
+    pub(crate) resolved: crate::conformance::Resolved,
     /// The part of PDF/A that the document is written for (see `set_pdfa`).
     pub(crate) pdfa: Option<crate::conformance::PdfAPart>,
     /// Objects (number, serialized bytes) waiting to be written into an object stream.
@@ -231,8 +232,9 @@ impl<'a> DocumentContext<'a> {
             document_info: Default::default(),
             dangling_references: Default::default(),
             icc_profiles: Default::default(),
-            // object streams are a feature of PDF 1.5
-            object_streams: version >= Version::Pdf1_5,
+            options: Default::default(),
+            // `Auto`: object streams are a feature of PDF 1.5
+            resolved: crate::conformance::WriteOptions::default().resolve(version, None).expect("`Auto` is never an error"),
             pdfa: None,
             pending_objects: Vec::new(),
             pending_bytes: 0,
@@ -298,9 +300,7 @@ impl<'a> DocumentContext<'a> {
         let mut bytes = Vec::new();
         object.write_indirect(&mut Formatter { writer: &mut bytes })?;
 
-        if self.object_streams && reference.1 == 0 && !T::IS_STREAM {
-            // `object_streams` is a public field: it can have been set after `set_pdfa`
-            self.require(crate::conformance::Feature::ObjectStreams)?;
+        if self.resolved.object_streams && reference.1 == 0 && !T::IS_STREAM {
             self.pending_bytes += bytes.len();
             self.pending_objects.push((reference.0 as u32, bytes));
             if self.pending_objects.len() >= OBJECT_STREAM_MAX_OBJECTS
@@ -642,8 +642,7 @@ impl<'a> DocumentContext<'a> {
 
         self.flush_object_stream()?;
 
-        if self.object_streams {
-            self.require(crate::conformance::Feature::ObjectStreams)?;
+        if self.resolved.object_streams {
             let mut trailer = Trailer {
                 crossref_offset: 0,
                 document_catalog,

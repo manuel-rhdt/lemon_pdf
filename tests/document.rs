@@ -11,6 +11,7 @@ use encoding_rs::WINDOWS_1252;
 use flate2::read::ZlibDecoder;
 use lopdf::{Document, Object, ObjectId};
 
+use lemon_pdf::conformance::{Choice, WriteOptions};
 use lemon_pdf::annotation::{Annotation, LinkAction, LinkAnnotation, UriAction};
 use lemon_pdf::font::builtin::BuiltInFont;
 use lemon_pdf::form::TransparencyGroup;
@@ -56,7 +57,9 @@ fn build(object_streams: bool, fill: impl FnOnce(&mut DocumentContext<'_>)) -> V
     let mut output = Vec::new();
     {
         let mut context = DocumentContext::with_writer(&mut output, Version::Pdf1_7).unwrap();
-        context.object_streams = object_streams;
+        context
+            .set_options(WriteOptions::default().with_object_streams(if object_streams { Choice::On } else { Choice::Off }))
+            .unwrap();
         fill(&mut context);
         context.finish().unwrap();
     }

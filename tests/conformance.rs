@@ -1,4 +1,4 @@
-use lemon_pdf::conformance::{ConformanceError, Feature, PdfAPart};
+use lemon_pdf::conformance::{Choice, ConformanceError, Feature, PdfAPart, WriteOptions};
 use lemon_pdf::font::builtin::BuiltInFont;
 use lemon_pdf::graphics_state::{BlendMode, ExtGState};
 use lemon_pdf::pagetree::Page;
@@ -11,7 +11,7 @@ fn conformance_error(error: std::io::Error) -> ConformanceError {
 fn document(part: Option<PdfAPart>) -> DocumentContext<'static> {
     let mut context = DocumentContext::with_writer(Vec::new(), Version::Pdf1_7).unwrap();
     if let Some(part) = part {
-        context.set_pdfa(part);
+        context.set_pdfa(part).unwrap();
     }
     context
 }
@@ -66,7 +66,7 @@ fn pdfa1_files_have_no_object_streams() {
     let mut buffer = Vec::new();
     {
         let mut context = DocumentContext::with_writer(&mut buffer, Version::Pdf1_7).unwrap();
-        context.set_pdfa(PdfAPart::Part1);
+        context.set_pdfa(PdfAPart::Part1).unwrap();
         let mut page = Page::new();
         page.add_content(&mut context, None, |_| Ok(())).unwrap();
         context.add_page(page).unwrap();
@@ -78,11 +78,13 @@ fn pdfa1_files_have_no_object_streams() {
 }
 
 #[test]
-fn an_object_stream_switched_on_after_set_pdfa_is_caught() {
+fn object_streams_cannot_be_forced_on_in_pdfa1() {
     let mut context = document(Some(PdfAPart::Part1));
-    context.object_streams = true;
-    let mut page = Page::new();
-    assert!(page.add_content(&mut context, None, |_| Ok(())).and_then(|()| context.add_page(page).map(drop)).and_then(|()| context.finish()).is_err());
+    let error = context.set_options(WriteOptions::default().with_object_streams(Choice::On)).unwrap_err();
+    assert!(matches!(conformance_error(error), ConformanceError::PdfA { feature: Feature::ObjectStreams, .. }));
+    assert!(!context.object_streams());
+    assert!(!context.allows(Feature::ObjectStreams));
+    assert!(!context.allows(Feature::Transparency));
 }
 
 #[test]
