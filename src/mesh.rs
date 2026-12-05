@@ -138,27 +138,32 @@ pub enum MeshShading {
     Tensor(Stream<TensorDict>),
 }
 
+/// The dictionary and the data of a mesh shading, before the data is encoded: what
+/// [`Mesh::to_data`] returns. `DocumentContext::write_mesh_shading` makes the stream from it, so
+/// that the stream follows the options of the document (`compress_streams`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum MeshData {
+    FreeForm(FreeFormDict, Vec<u8>),
+    Lattice(LatticeDict, Vec<u8>),
+    Coons(CoonsDict, Vec<u8>),
+    Tensor(TensorDict, Vec<u8>),
+}
+
 /// A mesh that can be written with `DocumentContext::write_mesh_shading`.
 pub trait Mesh {
-    /// The stream of the shading.
-    fn to_stream(&self) -> Result<MeshShading, Error>;
+    /// The dictionary of the shading and the (not yet encoded) data of the stream.
+    fn to_data(&self) -> Result<MeshData, Error>;
 }
 
 impl<'a> DocumentContext<'a> {
     /// Writes a mesh shading to the document. The returned shading can be added to any number
     /// of pages with `PageContext::add_shading` and used in shading patterns.
     pub fn write_mesh_shading(&mut self, mesh: &impl Mesh) -> Result<Shading, Error> {
-        // the mesh makes a compressed stream; without compression it is unpacked again
-        let stream = mesh.to_stream()?;
-        let stream = if self.stream_filter().is_some() {
-            stream
-        } else {
-            match stream {
-                MeshShading::FreeForm(stream) => MeshShading::FreeForm(stream.inflated()?),
-                MeshShading::Lattice(stream) => MeshShading::Lattice(stream.inflated()?),
-                MeshShading::Coons(stream) => MeshShading::Coons(stream.inflated()?),
-                MeshShading::Tensor(stream) => MeshShading::Tensor(stream.inflated()?),
-            }
+        let stream = match mesh.to_data()? {
+            MeshData::FreeForm(dict, bytes) => MeshShading::FreeForm(self.encoded_stream(dict, &bytes)?),
+            MeshData::Lattice(dict, bytes) => MeshShading::Lattice(self.encoded_stream(dict, &bytes)?),
+            MeshData::Coons(dict, bytes) => MeshShading::Coons(self.encoded_stream(dict, &bytes)?),
+            MeshData::Tensor(dict, bytes) => MeshShading::Tensor(self.encoded_stream(dict, &bytes)?),
         };
         Ok(Shading::Mesh(self.write_object(stream)?))
     }
@@ -293,7 +298,7 @@ impl<C: Color> FreeFormMesh<C> {
 }
 
 impl<C: Color> Mesh for FreeFormMesh<C> {
-    fn to_stream(&self) -> Result<MeshShading, Error> {
+    fn to_data(&self) -> Result<MeshData, Error> {
         let mut positions: Vec<Point> = self.first.iter().map(|v| v.position).collect();
         for next in &self.rest {
             match next {
@@ -330,7 +335,7 @@ impl<C: Color> Mesh for FreeFormMesh<C> {
             color_space: C::SPACE,
             decode: encoder.decode(),
         };
-        Ok(MeshShading::FreeForm(Stream::deflated(dict, &encoder.bytes)?))
+        Ok(MeshData::FreeForm(dict, encoder.bytes))
     }
 }
 
@@ -363,7 +368,7 @@ impl<C: Color> LatticeMesh<C> {
 }
 
 impl<C: Color> Mesh for LatticeMesh<C> {
-    fn to_stream(&self) -> Result<MeshShading, Error> {
+    fn to_data(&self) -> Result<MeshData, Error> {
         let mut encoder = Encoder::<C>::new(
             self.rows
                 .iter()
@@ -377,7 +382,7 @@ impl<C: Color> Mesh for LatticeMesh<C> {
             vertices_per_row: self.rows[0].len() as u32,
             decode: encoder.decode(),
         };
-        Ok(MeshShading::Lattice(Stream::deflated(dict, &encoder.bytes)?))
+        Ok(MeshData::Lattice(dict, encoder.bytes))
     }
 }
 
@@ -511,24 +516,24 @@ impl<C: Color, const N: usize, const M: usize> PatchMesh<C, N, M> {
 }
 
 impl<C: Color> Mesh for CoonsMesh<C> {
-    fn to_stream(&self) -> Result<MeshShading, Error> {
+    fn to_data(&self) -> Result<MeshData, Error> {
         let (bytes, decode) = self.encode();
         let dict = CoonsDict {
             color_space: C::SPACE,
             decode,
         };
-        Ok(MeshShading::Coons(Stream::deflated(dict, &bytes)?))
+        Ok(MeshData::Coons(dict, bytes))
     }
 }
 
 impl<C: Color> Mesh for TensorMesh<C> {
-    fn to_stream(&self) -> Result<MeshShading, Error> {
+    fn to_data(&self) -> Result<MeshData, Error> {
         let (bytes, decode) = self.encode();
         let dict = TensorDict {
             color_space: C::SPACE,
             decode,
         };
-        Ok(MeshShading::Tensor(Stream::deflated(dict, &bytes)?))
+        Ok(MeshData::Tensor(dict, bytes))
     }
 }
 
@@ -537,27 +542,17 @@ mod tests {
     use super::*;
     use crate::object::Formatter;
     use crate::shading::{Gray, Rgb};
-    use crate::stream::Stream;
-
-    fn inflate(stream: &Stream<impl Sized>) -> Vec<u8> {
-        use std::io::Read;
-        let mut data = Vec::new();
-        flate2::read::ZlibDecoder::new(stream.bytes())
-            .read_to_end(&mut data)
-            .unwrap();
-        data
-    }
 
     fn red(x: f64, y: f64) -> Vertex<Rgb> {
         Vertex::new(x, y, Rgb(1.0, 0.0, 0.0))
     }
 
-    fn written_dict(stream: &MeshShading) -> String {
+    fn written_dict(data: &MeshData) -> String {
         macro_rules! dict_of {
             ($stream:expr) => {{
                 let mut buffer = Vec::new();
                 lemon_pdf::object::PdfDictionary::write_entries(
-                    &$stream.dict,
+                    $stream,
                     (&mut Formatter {
                         writer: &mut buffer,
                     })
@@ -568,11 +563,11 @@ mod tests {
                 String::from_utf8(buffer).unwrap()
             }};
         }
-        match stream {
-            MeshShading::FreeForm(stream) => dict_of!(stream),
-            MeshShading::Lattice(stream) => dict_of!(stream),
-            MeshShading::Coons(stream) => dict_of!(stream),
-            MeshShading::Tensor(stream) => dict_of!(stream),
+        match data {
+            MeshData::FreeForm(dict, _) => dict_of!(dict),
+            MeshData::Lattice(dict, _) => dict_of!(dict),
+            MeshData::Coons(dict, _) => dict_of!(dict),
+            MeshData::Tensor(dict, _) => dict_of!(dict),
         }
     }
 
@@ -586,11 +581,10 @@ mod tests {
         .strip(red(10.0, 20.0))
         .fan(red(5.0, 5.0))
         .triangle([red(1.0, 1.0), red(2.0, 2.0), red(3.0, 3.0)]);
-        let stream = mesh.to_stream().unwrap();
-        let MeshShading::FreeForm(stream) = &stream else {
+        let mesh_data = mesh.to_data().unwrap();
+        let MeshData::FreeForm(_, data) = &mesh_data else {
             panic!()
         };
-        let data = inflate(stream);
         // 1 flag byte, 2 coordinates of 4 bytes and 3 components of 2 bytes
         let vertex = 1 + 8 + 6;
         assert_eq!(data.len(), 3 * vertex + 2 * vertex + 3 * vertex);
@@ -608,7 +602,7 @@ mod tests {
     #[test]
     fn free_form_dictionary() {
         let mesh = FreeFormMesh::new([red(10.0, 20.0), red(30.0, 20.0), red(10.0, 60.0)]);
-        let output = written_dict(&mesh.to_stream().unwrap());
+        let output = written_dict(&mesh.to_data().unwrap());
         assert!(output.contains("/ShadingType 4"), "{}", output);
         assert!(output.contains("/BitsPerCoordinate 32"), "{}", output);
         assert!(output.contains("/BitsPerComponent 16"), "{}", output);
@@ -625,15 +619,15 @@ mod tests {
     fn lattice_has_no_flags_and_checks_its_shape() {
         let row = |y| vec![red(0.0, y), red(1.0, y), red(2.0, y)];
         let mesh = LatticeMesh::new(vec![row(0.0), row(1.0)]).unwrap();
-        let stream = mesh.to_stream().unwrap();
-        let output = written_dict(&stream);
+        let mesh_data = mesh.to_data().unwrap();
+        let output = written_dict(&mesh_data);
         assert!(output.contains("/ShadingType 5"), "{}", output);
         assert!(output.contains("/VerticesPerRow 3"), "{}", output);
         assert!(!output.contains("BitsPerFlag"), "{}", output);
-        let MeshShading::Lattice(stream) = &stream else {
+        let MeshData::Lattice(_, data) = &mesh_data else {
             panic!()
         };
-        assert_eq!(inflate(stream).len(), 6 * (8 + 6));
+        assert_eq!(data.len(), 6 * (8 + 6));
 
         assert_eq!(
             LatticeMesh::<Rgb>::new(vec![row(0.0)]).unwrap_err(),
@@ -672,14 +666,13 @@ mod tests {
                 colors: [Gray(0.5), Gray(0.5)],
             })
             .patch(coons_patch(5.0));
-        let stream = mesh.to_stream().unwrap();
-        let output = written_dict(&stream);
+        let mesh_data = mesh.to_data().unwrap();
+        let output = written_dict(&mesh_data);
         assert!(output.contains("/ShadingType 6"), "{}", output);
         assert!(output.contains("/ColorSpace /DeviceGray"), "{}", output);
-        let MeshShading::Coons(stream) = &stream else {
+        let MeshData::Coons(_, data) = &mesh_data else {
             panic!()
         };
-        let data = inflate(stream);
         let full = 1 + 12 * 8 + 4 * 2;
         let continued = 1 + 8 * 8 + 2 * 2;
         assert_eq!(data.len(), full + continued + full);
@@ -705,12 +698,11 @@ mod tests {
             points: [Point::default(); 12],
             colors: [Rgb(1.0, 1.0, 1.0); 2],
         });
-        let stream = mesh.to_stream().unwrap();
-        assert!(written_dict(&stream).contains("/ShadingType 7"));
-        let MeshShading::Tensor(stream) = &stream else {
+        let mesh_data = mesh.to_data().unwrap();
+        assert!(written_dict(&mesh_data).contains("/ShadingType 7"));
+        let MeshData::Tensor(_, data) = &mesh_data else {
             panic!()
         };
-        let data = inflate(stream);
         let full = 1 + 16 * 8 + 4 * 6;
         let continued = 1 + 12 * 8 + 2 * 6;
         assert_eq!(data.len(), full + continued);
@@ -725,19 +717,18 @@ mod tests {
             red(1.0, 1.0),
             Vertex::new(f64::NAN, f64::INFINITY, Rgb(2.0, -1.0, f64::NAN)),
         ]);
-        let stream = mesh.to_stream().unwrap();
-        let MeshShading::FreeForm(stream) = &stream else {
+        let mesh_data = mesh.to_data().unwrap();
+        let MeshData::FreeForm(_, data) = &mesh_data else {
             panic!()
         };
-        let data = inflate(stream);
         assert_eq!(data.len(), 3 * 15);
-        let output = written_dict(&MeshShading::FreeForm(Stream::new(
+        let output = written_dict(&MeshData::FreeForm(
             FreeFormDict {
                 color_space: ColorSpace::DeviceRGB,
                 decode: Encoder::<Rgb>::new(std::iter::empty()).decode(),
             },
             Vec::new(),
-        )));
+        ));
         assert!(output.contains("/Decode [ 0 0 0 0 0 1 0 1 0 1 ]"), "{}", output);
     }
 
