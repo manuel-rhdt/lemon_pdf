@@ -34,6 +34,119 @@ impl fmt::Display for PdfAPart {
     }
 }
 
+impl PdfAPart {
+    /// The number of the part: 1, 2 or 3.
+    pub fn number(self) -> u8 {
+        match self {
+            PdfAPart::Part1 => 1,
+            PdfAPart::Part2 => 2,
+            PdfAPart::Part3 => 3,
+        }
+    }
+}
+
+/// The conformance level of a part of PDF/A: how much of the standard a file keeps to.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PdfAConformance {
+    /// Level A: accessible, the file is a tagged PDF with the text in Unicode.
+    A,
+    /// Level B: the pages look the same wherever they are shown.
+    B,
+    /// Level U (parts 2 and 3): level B, and the text can be mapped to Unicode.
+    U,
+}
+
+/// A part of PDF/A with a conformance level, like `PDF/A-2b`. This is what the XMP metadata of a
+/// file says (`pdfaid:part` and `pdfaid:conformance`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct PdfALevel {
+    part: PdfAPart,
+    conformance: PdfAConformance,
+}
+
+/// A conformance level that the part does not have (level U of part 1).
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct InvalidPdfALevel {
+    pub part: PdfAPart,
+    pub conformance: PdfAConformance,
+}
+
+impl fmt::Display for InvalidPdfALevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} has no level {}", self.part, self.conformance)
+    }
+}
+
+impl std::error::Error for InvalidPdfALevel {}
+
+impl fmt::Display for PdfAConformance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            PdfAConformance::A => "A",
+            PdfAConformance::B => "B",
+            PdfAConformance::U => "U",
+        })
+    }
+}
+
+impl PdfALevel {
+    /// The level `conformance` of `part`. Part 1 has the levels A and B only.
+    pub fn new(part: PdfAPart, conformance: PdfAConformance) -> Result<Self, InvalidPdfALevel> {
+        if part == PdfAPart::Part1 && conformance == PdfAConformance::U {
+            return Err(InvalidPdfALevel { part, conformance });
+        }
+        Ok(PdfALevel { part, conformance })
+    }
+
+    pub fn part(self) -> PdfAPart {
+        self.part
+    }
+
+    pub fn conformance(self) -> PdfAConformance {
+        self.conformance
+    }
+
+    /// Whether the level needs a tagged PDF (level A). The writer does not check that the
+    /// document has a structure tree.
+    pub fn needs_tags(self) -> bool {
+        self.conformance == PdfAConformance::A
+    }
+}
+
+impl fmt::Display for PdfALevel {
+    /// As the standard says it: `PDF/A-2b`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", self.part, self.conformance.to_string().to_ascii_lowercase())
+    }
+}
+
+impl std::str::FromStr for PdfALevel {
+    type Err = String;
+
+    /// `1b`, `2U`, `3a`; the case does not matter, and a leading `pdfa-` or `pdf/a-` is allowed.
+    fn from_str(text: &str) -> Result<Self, String> {
+        let lower = text.trim().to_ascii_lowercase();
+        let digits = lower.strip_prefix("pdf/a-").or_else(|| lower.strip_prefix("pdfa-")).unwrap_or(&lower);
+        let mut chars = digits.chars();
+        let part = match chars.next() {
+            Some('1') => PdfAPart::Part1,
+            Some('2') => PdfAPart::Part2,
+            Some('3') => PdfAPart::Part3,
+            _ => return Err(format!("`{text}` is not a level of PDF/A (1a, 1b, 2a, 2b, 2u, 3a, 3b or 3u)")),
+        };
+        let conformance = match chars.next() {
+            Some('a') => PdfAConformance::A,
+            Some('b') => PdfAConformance::B,
+            Some('u') => PdfAConformance::U,
+            _ => return Err(format!("`{text}` is not a level of PDF/A (1a, 1b, 2a, 2b, 2u, 3a, 3b or 3u)")),
+        };
+        if chars.next().is_some() {
+            return Err(format!("`{text}` is not a level of PDF/A (1a, 1b, 2a, 2b, 2u, 3a, 3b or 3u)"));
+        }
+        PdfALevel::new(part, conformance).map_err(|error| error.to_string())
+    }
+}
+
 /// Something that a document can have that not every version or standard allows.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -242,8 +355,22 @@ impl<'a> DocumentContext<'a> {
         let resolved = self.options.resolve(self.version, Some(part))?;
         self.check_encoding_unchanged(&resolved)?;
         self.pdfa = Some(part);
+        self.pdfa_level = self.pdfa_level.filter(|level| level.part() == part);
         self.resolved = resolved;
         Ok(())
+    }
+
+    /// Like [`set_pdfa`](Self::set_pdfa) for the level `level`, which is also what `set_xmp` says
+    /// in the metadata, so that the file claims what the writer has kept to.
+    pub fn set_pdfa_level(&mut self, level: PdfALevel) -> std::io::Result<()> {
+        self.set_pdfa(level.part())?;
+        self.pdfa_level = Some(level);
+        Ok(())
+    }
+
+    /// The level of PDF/A that the document is written for, if `set_pdfa_level` was called.
+    pub fn pdfa_level(&self) -> Option<PdfALevel> {
+        self.pdfa_level
     }
 
     /// The part of PDF/A that the document is written for, if it is.

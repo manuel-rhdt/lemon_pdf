@@ -44,6 +44,7 @@ pub mod stream;
 pub mod structure_tree;
 mod trailer;
 pub mod viewer_preferences;
+pub mod xmp;
 
 pub use self::content::{Matrix, Pt};
 pub use self::object::{IndirectObject, PdfDictionary, PdfFormat};

@@ -274,6 +274,8 @@ pub struct DocumentContext<'a> {
     pub(crate) resolved: crate::conformance::Resolved,
     /// The part of PDF/A that the document is written for (see `set_pdfa`).
     pub(crate) pdfa: Option<crate::conformance::PdfAPart>,
+    /// The level of PDF/A that `set_pdfa_level` was called with.
+    pub(crate) pdfa_level: Option<crate::conformance::PdfALevel>,
     /// Objects (number, serialized bytes) waiting to be written into an object stream.
     pending_objects: Vec<(u32, Vec<u8>)>,
     pending_bytes: usize,
@@ -311,6 +313,7 @@ impl<'a> DocumentContext<'a> {
             // `Auto`: object streams are a feature of PDF 1.5
             resolved: crate::conformance::WriteOptions::default().resolve(version, None).expect("`Auto` is never an error"),
             pdfa: None,
+            pdfa_level: None,
             pending_objects: Vec::new(),
             pending_bytes: 0,
         };
@@ -506,6 +509,13 @@ impl<'a> DocumentContext<'a> {
             catalog.metadata = Some(reference);
         }
         Ok(())
+    }
+
+    /// Sets the metadata of the document from `metadata` (see `set_metadata`). If the document is
+    /// written for a level of PDF/A (`set_pdfa_level`), the packet identifies the file as that
+    /// level.
+    pub fn set_xmp(&mut self, metadata: &crate::xmp::XmpMetadata) -> Result<(), Error> {
+        self.set_metadata(&metadata.to_xml(self.pdfa_level))
     }
 
     /// Sets the document outline (bookmarks): the tree of `items` becomes the `/Outlines` entry of

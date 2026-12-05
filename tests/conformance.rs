@@ -259,3 +259,32 @@ fn ascii_only_cannot_be_switched_after_the_file_has_begun() {
     // what does not change the encoding is still fine
     context.set_options(WriteOptions::default().with_compression(Choice::Off)).unwrap();
 }
+
+#[test]
+fn the_metadata_says_the_level_that_the_document_is_written_for() {
+    use lemon_pdf::conformance::PdfALevel;
+    use lemon_pdf::xmp::XmpMetadata;
+
+    let write = |level: Option<PdfALevel>| {
+        let mut output = Vec::new();
+        {
+            let mut context = DocumentContext::with_writer(&mut output, Version::Pdf1_7).unwrap();
+            if let Some(level) = level {
+                context.set_pdfa_level(level).unwrap();
+                assert_eq!(context.pdfa_level(), Some(level));
+            }
+            context.set_xmp(&XmpMetadata { title: Some("T".into()), ..Default::default() }).unwrap();
+            context.finish().unwrap();
+        }
+        String::from_utf8_lossy(&output).into_owned()
+    };
+    let pdf = write(Some("2u".parse().unwrap()));
+    assert!(pdf.contains("<pdfaid:part>2</pdfaid:part>") && pdf.contains("<pdfaid:conformance>U</pdfaid:conformance>"));
+    assert!(!write(None).contains("pdfaid"));
+
+    // a part that is set later replaces a level of another part
+    let mut context = DocumentContext::with_writer(Vec::new(), Version::Pdf1_7).unwrap();
+    context.set_pdfa_level("2b".parse().unwrap()).unwrap();
+    context.set_pdfa(PdfAPart::Part3).unwrap();
+    assert_eq!(context.pdfa_level(), None);
+}
