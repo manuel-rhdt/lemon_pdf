@@ -35,14 +35,14 @@
 //! [`Cmyk`]: crate::shading::Cmyk
 
 use std::fmt;
-use std::io::Error;
+use std::io::{Error, Write};
 
 use lemon_pdf_derive::{IndirectObject, PdfDictionary};
 
 use crate as lemon_pdf;
 use crate::image::ColorSpace;
 use crate::shading::{Color, Point, Shading};
-use crate::stream::Stream;
+use crate::stream::{Stream, StreamEncoder};
 use crate::DocumentContext;
 
 /// An error from building a mesh.
@@ -138,48 +138,49 @@ pub enum MeshShading {
     Tensor(Stream<TensorDict>),
 }
 
-/// The dictionary and the data of a mesh shading, before the data is encoded: what
-/// [`Mesh::to_data`] returns. `DocumentContext::write_mesh_shading` makes the stream from it, so
-/// that the stream follows the options of the document (`compress_streams`).
+/// The dictionary of a mesh shading, which [`Mesh::write_data`] returns once the data is written.
 #[derive(Debug, Clone, PartialEq)]
-pub enum MeshData {
-    FreeForm(FreeFormDict, Vec<u8>),
-    Lattice(LatticeDict, Vec<u8>),
-    Coons(CoonsDict, Vec<u8>),
-    Tensor(TensorDict, Vec<u8>),
+pub enum MeshDict {
+    FreeForm(FreeFormDict),
+    Lattice(LatticeDict),
+    Coons(CoonsDict),
+    Tensor(TensorDict),
 }
 
 /// A mesh that can be written with `DocumentContext::write_mesh_shading`.
 pub trait Mesh {
-    /// The dictionary of the shading and the (not yet encoded) data of the stream.
-    fn to_data(&self) -> Result<MeshData, Error>;
+    /// Writes the data of the stream of the shading to `out` and returns the dictionary of the
+    /// shading. `out` encodes what is written to it as the document says (`compress_streams`),
+    /// so the data is not kept in memory as a whole.
+    fn write_data(&self, out: &mut dyn Write) -> Result<MeshDict, Error>;
 }
 
 impl<'a> DocumentContext<'a> {
     /// Writes a mesh shading to the document. The returned shading can be added to any number
     /// of pages with `PageContext::add_shading` and used in shading patterns.
     pub fn write_mesh_shading(&mut self, mesh: &impl Mesh) -> Result<Shading, Error> {
-        let stream = match mesh.to_data()? {
-            MeshData::FreeForm(dict, bytes) => MeshShading::FreeForm(self.encoded_stream(dict, &bytes)?),
-            MeshData::Lattice(dict, bytes) => MeshShading::Lattice(self.encoded_stream(dict, &bytes)?),
-            MeshData::Coons(dict, bytes) => MeshShading::Coons(self.encoded_stream(dict, &bytes)?),
-            MeshData::Tensor(dict, bytes) => MeshShading::Tensor(self.encoded_stream(dict, &bytes)?),
+        let mut encoder = StreamEncoder::new(self.stream_filter());
+        let stream = match mesh.write_data(&mut encoder)? {
+            MeshDict::FreeForm(dict) => MeshShading::FreeForm(Stream::from_encoder(dict, encoder)?),
+            MeshDict::Lattice(dict) => MeshShading::Lattice(Stream::from_encoder(dict, encoder)?),
+            MeshDict::Coons(dict) => MeshShading::Coons(Stream::from_encoder(dict, encoder)?),
+            MeshDict::Tensor(dict) => MeshShading::Tensor(Stream::from_encoder(dict, encoder)?),
         };
         Ok(Shading::Mesh(self.write_object(stream)?))
     }
 }
 
-/// The data of a mesh: the stream bytes, and the ranges that the coordinates and components are
-/// scaled into (`Decode`).
-struct Encoder<C> {
-    bytes: Vec<u8>,
+/// Writes the data of a mesh, with the ranges that the coordinates and components are scaled
+/// into (`Decode`).
+struct Encoder<'w, C> {
+    out: &'w mut dyn Write,
     range: [f64; 4],
     _color: std::marker::PhantomData<C>,
 }
 
-impl<C: Color> Encoder<C> {
+impl<'w, C: Color> Encoder<'w, C> {
     /// The coordinates are scaled into the bounding box of `points`.
-    fn new(points: impl Iterator<Item = Point>) -> Self {
+    fn new(out: &'w mut dyn Write, points: impl Iterator<Item = Point>) -> Self {
         let mut range = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
         for point in points {
             for (value, bounds) in [(point.x.0, 0), (point.y.0, 2)] {
@@ -197,7 +198,7 @@ impl<C: Color> Encoder<C> {
             }
         }
         Encoder {
-            bytes: Vec::new(),
+            out,
             range,
             _color: std::marker::PhantomData,
         }
@@ -212,11 +213,11 @@ impl<C: Color> Encoder<C> {
         decode
     }
 
-    fn flag(&mut self, flag: u8) {
-        self.bytes.push(flag);
+    fn flag(&mut self, flag: u8) -> Result<(), Error> {
+        self.out.write_all(&[flag])
     }
 
-    fn point(&mut self, point: Point) {
+    fn point(&mut self, point: Point) -> Result<(), Error> {
         for (value, bounds) in [(point.x.0, 0), (point.y.0, 2)] {
             let (min, max) = (self.range[bounds], self.range[bounds + 1]);
             let quantized = if max > min && value.is_finite() {
@@ -225,20 +226,22 @@ impl<C: Color> Encoder<C> {
             } else {
                 0
             };
-            self.bytes.extend_from_slice(&quantized.to_be_bytes());
+            self.out.write_all(&quantized.to_be_bytes())?;
         }
+        Ok(())
     }
 
-    fn color(&mut self, color: C) {
+    fn color(&mut self, color: C) -> Result<(), Error> {
         for component in color.components() {
             let quantized = (component.max(0.0).min(1.0) * f64::from(u16::MAX)).round() as u16;
-            self.bytes.extend_from_slice(&quantized.to_be_bytes());
+            self.out.write_all(&quantized.to_be_bytes())?;
         }
+        Ok(())
     }
 
-    fn vertex(&mut self, vertex: Vertex<C>) {
-        self.point(vertex.position);
-        self.color(vertex.color);
+    fn vertex(&mut self, vertex: Vertex<C>) -> Result<(), Error> {
+        self.point(vertex.position)?;
+        self.color(vertex.color)
     }
 }
 
@@ -298,7 +301,7 @@ impl<C: Color> FreeFormMesh<C> {
 }
 
 impl<C: Color> Mesh for FreeFormMesh<C> {
-    fn to_data(&self) -> Result<MeshData, Error> {
+    fn write_data(&self, out: &mut dyn Write) -> Result<MeshDict, Error> {
         let mut positions: Vec<Point> = self.first.iter().map(|v| v.position).collect();
         for next in &self.rest {
             match next {
@@ -308,26 +311,26 @@ impl<C: Color> Mesh for FreeFormMesh<C> {
                 NextTriangle::Continue(_, vertex) => positions.push(vertex.position),
             }
         }
-        let mut encoder = Encoder::<C>::new(positions.into_iter());
+        let mut encoder = Encoder::<C>::new(out, positions.into_iter());
         // the flags of the vertices after the first of a new triangle are not used
         for &vertex in &self.first {
-            encoder.flag(0);
-            encoder.vertex(vertex);
+            encoder.flag(0)?;
+            encoder.vertex(vertex)?;
         }
         for next in &self.rest {
             match *next {
                 NextTriangle::New(vertices) => {
                     for vertex in vertices.iter() {
-                        encoder.flag(0);
-                        encoder.vertex(*vertex);
+                        encoder.flag(0)?;
+                        encoder.vertex(*vertex)?;
                     }
                 }
                 NextTriangle::Continue(step, vertex) => {
                     encoder.flag(match step {
                         TriangleStep::Strip => 1,
                         TriangleStep::Fan => 2,
-                    });
-                    encoder.vertex(vertex);
+                    })?;
+                    encoder.vertex(vertex)?;
                 }
             }
         }
@@ -335,7 +338,7 @@ impl<C: Color> Mesh for FreeFormMesh<C> {
             color_space: C::SPACE,
             decode: encoder.decode(),
         };
-        Ok(MeshData::FreeForm(dict, encoder.bytes))
+        Ok(MeshDict::FreeForm(dict))
     }
 }
 
@@ -368,21 +371,22 @@ impl<C: Color> LatticeMesh<C> {
 }
 
 impl<C: Color> Mesh for LatticeMesh<C> {
-    fn to_data(&self) -> Result<MeshData, Error> {
+    fn write_data(&self, out: &mut dyn Write) -> Result<MeshDict, Error> {
         let mut encoder = Encoder::<C>::new(
+            out,
             self.rows
                 .iter()
                 .flat_map(|row| row.iter().map(|vertex| vertex.position)),
         );
         for &vertex in self.rows.iter().flatten() {
-            encoder.vertex(vertex);
+            encoder.vertex(vertex)?;
         }
         let dict = LatticeDict {
             color_space: C::SPACE,
             vertices_per_row: self.rows[0].len() as u32,
             decode: encoder.decode(),
         };
-        Ok(MeshData::Lattice(dict, encoder.bytes))
+        Ok(MeshDict::Lattice(dict))
     }
 }
 
@@ -476,8 +480,8 @@ impl<C: Color, const N: usize, const M: usize> PatchMesh<C, N, M> {
         self
     }
 
-    /// The stream data and the `Decode` array.
-    fn encode(&self) -> (Vec<u8>, Vec<f64>) {
+    /// Writes the stream data and returns the `Decode` array.
+    fn encode(&self, out: &mut dyn Write) -> Result<Vec<f64>, Error> {
         let mut points: Vec<Point> = self.first.points.to_vec();
         for next in &self.rest {
             match next {
@@ -485,55 +489,55 @@ impl<C: Color, const N: usize, const M: usize> PatchMesh<C, N, M> {
                 NextPatch::Continue(patch) => points.extend_from_slice(&patch.points),
             }
         }
-        let mut encoder = Encoder::<C>::new(points.into_iter());
-        let new_patch = |encoder: &mut Encoder<C>, patch: &Patch<C, N>| {
-            encoder.flag(0);
+        let mut encoder = Encoder::<C>::new(out, points.into_iter());
+        let new_patch = |encoder: &mut Encoder<C>, patch: &Patch<C, N>| -> Result<(), Error> {
+            encoder.flag(0)?;
             for &point in &patch.points {
-                encoder.point(point);
+                encoder.point(point)?;
             }
             for &color in &patch.colors {
-                encoder.color(color);
+                encoder.color(color)?;
             }
+            Ok(())
         };
-        new_patch(&mut encoder, &self.first);
+        new_patch(&mut encoder, &self.first)?;
         for next in &self.rest {
             match next {
-                NextPatch::New(patch) => new_patch(&mut encoder, patch),
+                NextPatch::New(patch) => new_patch(&mut encoder, patch)?,
                 NextPatch::Continue(patch) => {
-                    encoder.flag(patch.edge.flag());
+                    encoder.flag(patch.edge.flag())?;
                     for &point in &patch.points {
-                        encoder.point(point);
+                        encoder.point(point)?;
                     }
                     for &color in &patch.colors {
-                        encoder.color(color);
+                        encoder.color(color)?;
                     }
                 }
             }
         }
-        let decode = encoder.decode();
-        (encoder.bytes, decode)
+        Ok(encoder.decode())
     }
 }
 
 impl<C: Color> Mesh for CoonsMesh<C> {
-    fn to_data(&self) -> Result<MeshData, Error> {
-        let (bytes, decode) = self.encode();
+    fn write_data(&self, out: &mut dyn Write) -> Result<MeshDict, Error> {
+        let decode = self.encode(out)?;
         let dict = CoonsDict {
             color_space: C::SPACE,
             decode,
         };
-        Ok(MeshData::Coons(dict, bytes))
+        Ok(MeshDict::Coons(dict))
     }
 }
 
 impl<C: Color> Mesh for TensorMesh<C> {
-    fn to_data(&self) -> Result<MeshData, Error> {
-        let (bytes, decode) = self.encode();
+    fn write_data(&self, out: &mut dyn Write) -> Result<MeshDict, Error> {
+        let decode = self.encode(out)?;
         let dict = TensorDict {
             color_space: C::SPACE,
             decode,
         };
-        Ok(MeshData::Tensor(dict, bytes))
+        Ok(MeshDict::Tensor(dict))
     }
 }
 
@@ -547,7 +551,14 @@ mod tests {
         Vertex::new(x, y, Rgb(1.0, 0.0, 0.0))
     }
 
-    fn written_dict(data: &MeshData) -> String {
+    /// The dictionary and the data that a mesh writes.
+    fn data_of(mesh: &impl Mesh) -> (MeshDict, Vec<u8>) {
+        let mut data = Vec::new();
+        let dict = mesh.write_data(&mut data).unwrap();
+        (dict, data)
+    }
+
+    fn written_dict(dict: &MeshDict) -> String {
         macro_rules! dict_of {
             ($stream:expr) => {{
                 let mut buffer = Vec::new();
@@ -563,11 +574,11 @@ mod tests {
                 String::from_utf8(buffer).unwrap()
             }};
         }
-        match data {
-            MeshData::FreeForm(dict, _) => dict_of!(dict),
-            MeshData::Lattice(dict, _) => dict_of!(dict),
-            MeshData::Coons(dict, _) => dict_of!(dict),
-            MeshData::Tensor(dict, _) => dict_of!(dict),
+        match dict {
+            MeshDict::FreeForm(dict) => dict_of!(dict),
+            MeshDict::Lattice(dict) => dict_of!(dict),
+            MeshDict::Coons(dict) => dict_of!(dict),
+            MeshDict::Tensor(dict) => dict_of!(dict),
         }
     }
 
@@ -581,10 +592,8 @@ mod tests {
         .strip(red(10.0, 20.0))
         .fan(red(5.0, 5.0))
         .triangle([red(1.0, 1.0), red(2.0, 2.0), red(3.0, 3.0)]);
-        let mesh_data = mesh.to_data().unwrap();
-        let MeshData::FreeForm(_, data) = &mesh_data else {
-            panic!()
-        };
+        let (dict, data) = data_of(&mesh);
+        assert!(matches!(dict, MeshDict::FreeForm(_)));
         // 1 flag byte, 2 coordinates of 4 bytes and 3 components of 2 bytes
         let vertex = 1 + 8 + 6;
         assert_eq!(data.len(), 3 * vertex + 2 * vertex + 3 * vertex);
@@ -602,7 +611,7 @@ mod tests {
     #[test]
     fn free_form_dictionary() {
         let mesh = FreeFormMesh::new([red(10.0, 20.0), red(30.0, 20.0), red(10.0, 60.0)]);
-        let output = written_dict(&mesh.to_data().unwrap());
+        let output = written_dict(&data_of(&mesh).0);
         assert!(output.contains("/ShadingType 4"), "{}", output);
         assert!(output.contains("/BitsPerCoordinate 32"), "{}", output);
         assert!(output.contains("/BitsPerComponent 16"), "{}", output);
@@ -619,14 +628,12 @@ mod tests {
     fn lattice_has_no_flags_and_checks_its_shape() {
         let row = |y| vec![red(0.0, y), red(1.0, y), red(2.0, y)];
         let mesh = LatticeMesh::new(vec![row(0.0), row(1.0)]).unwrap();
-        let mesh_data = mesh.to_data().unwrap();
-        let output = written_dict(&mesh_data);
+        let (dict, data) = data_of(&mesh);
+        let output = written_dict(&dict);
         assert!(output.contains("/ShadingType 5"), "{}", output);
         assert!(output.contains("/VerticesPerRow 3"), "{}", output);
         assert!(!output.contains("BitsPerFlag"), "{}", output);
-        let MeshData::Lattice(_, data) = &mesh_data else {
-            panic!()
-        };
+        assert!(matches!(dict, MeshDict::Lattice(_)));
         assert_eq!(data.len(), 6 * (8 + 6));
 
         assert_eq!(
@@ -666,13 +673,11 @@ mod tests {
                 colors: [Gray(0.5), Gray(0.5)],
             })
             .patch(coons_patch(5.0));
-        let mesh_data = mesh.to_data().unwrap();
-        let output = written_dict(&mesh_data);
+        let (dict, data) = data_of(&mesh);
+        let output = written_dict(&dict);
         assert!(output.contains("/ShadingType 6"), "{}", output);
         assert!(output.contains("/ColorSpace /DeviceGray"), "{}", output);
-        let MeshData::Coons(_, data) = &mesh_data else {
-            panic!()
-        };
+        assert!(matches!(dict, MeshDict::Coons(_)));
         let full = 1 + 12 * 8 + 4 * 2;
         let continued = 1 + 8 * 8 + 2 * 2;
         assert_eq!(data.len(), full + continued + full);
@@ -698,11 +703,9 @@ mod tests {
             points: [Point::default(); 12],
             colors: [Rgb(1.0, 1.0, 1.0); 2],
         });
-        let mesh_data = mesh.to_data().unwrap();
-        assert!(written_dict(&mesh_data).contains("/ShadingType 7"));
-        let MeshData::Tensor(_, data) = &mesh_data else {
-            panic!()
-        };
+        let (dict, data) = data_of(&mesh);
+        assert!(written_dict(&dict).contains("/ShadingType 7"));
+        assert!(matches!(dict, MeshDict::Tensor(_)));
         let full = 1 + 16 * 8 + 4 * 6;
         let continued = 1 + 12 * 8 + 2 * 6;
         assert_eq!(data.len(), full + continued);
@@ -717,25 +720,22 @@ mod tests {
             red(1.0, 1.0),
             Vertex::new(f64::NAN, f64::INFINITY, Rgb(2.0, -1.0, f64::NAN)),
         ]);
-        let mesh_data = mesh.to_data().unwrap();
-        let MeshData::FreeForm(_, data) = &mesh_data else {
-            panic!()
-        };
+        let (dict, data) = data_of(&mesh);
+        assert!(matches!(dict, MeshDict::FreeForm(_)));
         assert_eq!(data.len(), 3 * 15);
-        let output = written_dict(&MeshData::FreeForm(
+        let output = written_dict(&MeshDict::FreeForm(
             FreeFormDict {
                 color_space: ColorSpace::DeviceRGB,
-                decode: Encoder::<Rgb>::new(std::iter::empty()).decode(),
+                decode: Encoder::<Rgb>::new(&mut Vec::new(), std::iter::empty()).decode(),
             },
-            Vec::new(),
         ));
         assert!(output.contains("/Decode [ 0 0 0 0 0 1 0 1 0 1 ]"), "{}", output);
     }
 
     #[test]
     fn colors_are_clamped() {
-        let mut encoder = Encoder::<Rgb>::new(std::iter::empty());
-        encoder.color(Rgb(2.0, -1.0, 0.5));
-        assert_eq!(encoder.bytes, vec![0xFF, 0xFF, 0, 0, 0x80, 0x00]);
+        let mut bytes = Vec::new();
+        Encoder::<Rgb>::new(&mut bytes, std::iter::empty()).color(Rgb(2.0, -1.0, 0.5)).unwrap();
+        assert_eq!(bytes, vec![0xFF, 0xFF, 0, 0, 0x80, 0x00]);
     }
 }
