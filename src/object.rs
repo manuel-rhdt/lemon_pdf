@@ -80,9 +80,22 @@ use crate::dictionary::Dictionary;
 #[allow(missing_debug_implementations)]
 pub struct Formatter<'a> {
     pub(crate) writer: &'a mut dyn Write,
+    /// Whether the file may only have ASCII bytes: every stream is encoded as ASCII, which the
+    /// objects that depend on the filters of their stream (`DecodeParms`) have to know.
+    pub(crate) ascii: bool,
 }
 
 impl<'a> Formatter<'a> {
+    pub(crate) fn new(writer: &'a mut dyn Write) -> Self {
+        Formatter { writer, ascii: false }
+    }
+
+    /// A formatter for a file that may only have ASCII bytes if `ascii`.
+    pub(crate) fn with_ascii(mut self, ascii: bool) -> Self {
+        self.ascii = ascii;
+        self
+    }
+
     pub fn format_dictionary<'b>(&'b mut self) -> DictionaryFormatter<'a, 'b>
     where
         'a: 'b,
@@ -664,9 +677,7 @@ mod test {
     fn written(object: &dyn PdfFormat) -> String {
         let mut buffer = Vec::new();
         object
-            .write(&mut Formatter {
-                writer: &mut buffer,
-            })
+            .write(&mut Formatter::new(&mut buffer))
             .unwrap();
         String::from_utf8(buffer).unwrap()
     }

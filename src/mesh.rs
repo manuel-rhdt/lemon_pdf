@@ -564,9 +564,7 @@ mod tests {
                 let mut buffer = Vec::new();
                 lemon_pdf::object::PdfDictionary::write_entries(
                     $stream,
-                    (&mut Formatter {
-                        writer: &mut buffer,
-                    })
+                    (&mut Formatter::new(&mut buffer))
                     .format_dictionary(),
                 )
                 .finish()

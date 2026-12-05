@@ -150,3 +150,112 @@ fn without_compression_nothing_is_compressed() {
         assert_eq!(text.contains("FlateDecode"), !without, "without compression: {without}");
     }
 }
+
+/// The bytes of base 85 data, decoded.
+fn ascii85_decode(encoded: &[u8]) -> Vec<u8> {
+    let digits: Vec<u8> =
+        encoded.iter().copied().take_while(|b| *b != b'~').filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut out = Vec::new();
+    for chunk in digits.chunks(5) {
+        let mut value = 0u64;
+        for i in 0..5 {
+            value = value * 85 + u64::from(chunk.get(i).map_or(84, |digit| digit - b'!'));
+        }
+        out.extend_from_slice(&(value as u32).to_be_bytes()[..chunk.len() - 1]);
+    }
+    out
+}
+
+#[test]
+fn an_ascii_only_file_has_only_ascii_bytes() {
+    use lemon_pdf::conformance::{AsciiOnly, OutputProfile, PdfA2, V17};
+    use lemon_pdf::image::Image;
+    use lemon_pdf::object::TextString;
+    use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
+
+    for compressed in [true, false] {
+        let profile = OutputProfile::<V17, PdfA2, AsciiOnly>::new();
+        let profile = if compressed { profile } else { profile.without_compression() };
+        let mut buffer = Vec::new();
+        {
+            let mut context = profile.build(&mut buffer).unwrap();
+            assert!(context.ascii_only() && !context.object_streams());
+            context.document_info.insert("Title".to_owned(), TextString("Grüße €".to_owned()));
+            context
+                .set_metadata("<?xpacket begin=\"\u{FEFF}\" id=\"x\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\">Grüße</x:xmpmeta>")
+                .unwrap();
+            context
+                .add_output_intent(
+                    OutputIntentDesc {
+                        subtype: OutputIntentSubtype::PdfA,
+                        output_condition_identifier: "sRGB".to_owned(),
+                        info: None,
+                        profile: lemon_pdf::icc::srgb_profile(),
+                        components: 3,
+                    },
+                )
+                .unwrap();
+            context.write_image(Image::from_rgb8(4, 4, (0..48).collect()).unwrap()).unwrap();
+            let mut page = Page::new();
+            page.add_content(&mut context, |page| page.content.rect(lemon_pdf::Pt(1.0), lemon_pdf::Pt(2.0), lemon_pdf::Pt(3.0), lemon_pdf::Pt(4.0))).unwrap();
+            context.add_page(page).unwrap();
+            context.finish().unwrap();
+        }
+        assert!(buffer.is_ascii(), "compressed: {compressed}: byte {:?}", buffer.iter().position(|b| !b.is_ascii()));
+        let text = String::from_utf8(buffer).unwrap();
+        assert!(!text.contains("/ObjStm") && !text.contains("/XRef"));
+        assert!(text.contains("/Filter /ASCII85Decode") || text.contains("/Filter [ /ASCII85Decode /FlateDecode ]"));
+        // the metadata is not filtered, and has the references
+        assert!(text.contains("Gr&#xFC;&#xDF;e"), "{text}");
+        assert!(text.contains("<?xpacket begin=\"\" id=\"x\"?>"));
+        // the content is encoded whether it is compressed or not
+        assert!(!text.contains("1 2 3 4 re"));
+    }
+}
+
+#[test]
+fn ascii_only_content_can_be_decoded_again() {
+    use lemon_pdf::conformance::{AsciiOnly, OutputProfile, V17};
+    let mut buffer = Vec::new();
+    {
+        let mut context = OutputProfile::<V17, lemon_pdf::conformance::NoStandard, AsciiOnly>::new()
+            .without_compression()
+            .build(&mut buffer)
+            .unwrap();
+        let mut page = Page::new();
+        page.add_content(&mut context, |page| page.content.rect(lemon_pdf::Pt(1.0), lemon_pdf::Pt(2.0), lemon_pdf::Pt(3.0), lemon_pdf::Pt(4.0))).unwrap();
+        context.add_page(page).unwrap();
+        context.finish().unwrap();
+    }
+    let text = String::from_utf8(buffer).unwrap();
+    let marker = "/Filter /ASCII85Decode";
+    let at = text.find(marker).expect("an encoded stream");
+    let data_start = at + text[at..].find("stream\n").unwrap() + "stream\n".len();
+    let data_end = data_start + text[data_start..].find("~>").unwrap() + 2;
+    let decoded = ascii85_decode(text[data_start..data_end].as_bytes());
+    assert!(String::from_utf8_lossy(&decoded).contains("1 2 3 4 re"), "{:?}", String::from_utf8_lossy(&decoded));
+}
+
+#[test]
+fn ascii_only_conflicts_with_forced_object_streams() {
+    let mut context = document(None);
+    let error = context
+        .set_options(WriteOptions::default().with_ascii_only(Choice::On).with_object_streams(Choice::On))
+        .unwrap_err();
+    assert!(matches!(conformance_error(error), ConformanceError::Conflict { feature: Feature::ObjectStreams, .. }));
+    context.set_options(WriteOptions::default().with_ascii_only(Choice::On)).unwrap();
+    assert!(context.ascii_only() && !context.object_streams());
+}
+
+#[test]
+fn ascii_only_cannot_be_switched_after_the_file_has_begun() {
+    let mut context = document(None);
+    // nothing is written yet: the options can still change
+    context.set_options(WriteOptions::default().with_ascii_only(Choice::On)).unwrap();
+    context.set_options(WriteOptions::default()).unwrap();
+    // the first object makes the header
+    context.write_image(lemon_pdf::image::Image::from_rgb8(1, 1, vec![0; 3]).unwrap()).unwrap();
+    assert!(context.set_options(WriteOptions::default().with_ascii_only(Choice::On)).is_err());
+    // what does not change the encoding is still fine
+    context.set_options(WriteOptions::default().with_compression(Choice::Off)).unwrap();
+}

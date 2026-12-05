@@ -45,6 +45,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 See `examples/` for text, graphics, shadings and soft masks.
 
+## Output choices
+
+How a file is written, without changing what it says, is set with `WriteOptions`
+(`DocumentContext::set_options`) or, when the profile is known at compile time,
+with `OutputProfile<Version, Standard, Encoding>`: object streams, compression of
+streams, and ASCII-only output (every stream in base 85, no binary marker,
+no object or cross-reference streams). An option that the version or the
+standard does not allow is an error when it is set; with `OutputProfile` it does
+not compile.
+
 ## Fonts
 
 The standard 14 fonts need no embedding. For anything else the crate provides the

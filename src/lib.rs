@@ -72,9 +72,7 @@ mod tests {
         link.contents = Some(TextString("Beispiel für einen Link".to_owned()));
         let link = Annotation::Link(link);
         let mut buffer = Vec::new();
-        let mut formatter = crate::object::Formatter {
-            writer: &mut buffer,
-        };
+        let mut formatter = crate::object::Formatter::new(&mut buffer);
         link.write(&mut formatter).unwrap();
         let output = String::from_utf8(buffer).unwrap();
         assert!(output.contains("/Subtype /Link"), "output was: {}", output);
@@ -98,9 +96,7 @@ mod tests {
             }),
         ));
         let mut buffer = Vec::new();
-        let mut formatter = crate::object::Formatter {
-            writer: &mut buffer,
-        };
+        let mut formatter = crate::object::Formatter::new(&mut buffer);
         link.write(&mut formatter).unwrap();
         let output = String::from_utf8(buffer).unwrap();
         assert!(output.contains("/S /GoTo"), "output was: {}", output);

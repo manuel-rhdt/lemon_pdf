@@ -1182,6 +1182,42 @@ fn small_palette_png() -> Vec<u8> {
 }
 
 #[test]
+fn a_png_in_an_ascii_only_file_has_two_filters_and_matching_parameters() {
+    use lemon_pdf::conformance::{AsciiOnly, OutputProfile, V17};
+    let png = small_palette_png();
+    let mut buffer = Vec::new();
+    let reference;
+    {
+        let mut context = OutputProfile::<V17, lemon_pdf::conformance::NoStandard, AsciiOnly>::new().build(&mut buffer).unwrap();
+        reference = context.write_image(Image::from_png(&png).unwrap()).unwrap();
+        context.finish().unwrap();
+    }
+    assert!(buffer.is_ascii());
+    let document = lopdf::Document::load_mem(&buffer).expect("a parser reads the file");
+    let image = document.get_object(id(reference)).unwrap().as_stream().unwrap();
+    let filters: Vec<&str> = image.dict.get(b"Filter").unwrap().as_array().unwrap().iter().map(name).collect();
+    assert_eq!(filters, ["ASCII85Decode", "FlateDecode"]);
+    // one set of parameters for every filter: none for the first, the predictor for the second
+    let parms = image.dict.get(b"DecodeParms").unwrap().as_array().unwrap();
+    assert_eq!(parms.len(), 2);
+    assert!(parms[0].is_null());
+    assert_eq!(parms[1].as_dict().unwrap().get(b"Predictor").unwrap().as_i64().unwrap(), 15);
+    // the encoded data is the zlib data of the PNG file
+    let idat_start = png.windows(4).position(|w| w == b"IDAT").unwrap() + 4;
+    let idat_len = u32::from_be_bytes(png[idat_start - 8..idat_start - 4].try_into().unwrap()) as usize;
+    let digits: Vec<u8> = image.content.iter().copied().take_while(|b| *b != b'~').filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut decoded = Vec::new();
+    for chunk in digits.chunks(5) {
+        let mut value = 0u64;
+        for i in 0..5 {
+            value = value * 85 + u64::from(chunk.get(i).map_or(84, |digit| digit - b'!'));
+        }
+        decoded.extend_from_slice(&(value as u32).to_be_bytes()[..chunk.len() - 1]);
+    }
+    assert_eq!(decoded, png[idat_start..idat_start + idat_len]);
+}
+
+#[test]
 fn png_pixel_data_is_embedded_unchanged() {
     let png = small_palette_png();
     for &mode in &MODES {

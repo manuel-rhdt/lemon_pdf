@@ -89,6 +89,8 @@ pub enum ConformanceError {
     Version { feature: Feature, required: Version, actual: Version },
     /// The standard that the file is written for does not allow the feature.
     PdfA { feature: Feature, part: PdfAPart, reason: &'static str },
+    /// Another choice that was made excludes the feature.
+    Conflict { feature: Feature, reason: &'static str },
 }
 
 impl fmt::Display for ConformanceError {
@@ -99,6 +101,9 @@ impl fmt::Display for ConformanceError {
             }
             ConformanceError::PdfA { feature, part, reason } => {
                 write!(f, "{} is not allowed in {}: {}", feature.name(), part, reason)
+            }
+            ConformanceError::Conflict { feature, reason } => {
+                write!(f, "{} cannot be used with {}", feature.name(), reason)
             }
         }
     }
@@ -152,6 +157,12 @@ pub enum Choice {
 pub struct WriteOptions {
     /// Store small objects in object streams and write a cross-reference stream.
     pub object_streams: Choice,
+    /// Write a file that has only ASCII bytes, which can be sent through channels that are not
+    /// binary safe: every stream is encoded in base 85 (after the other encoding, if it has one),
+    /// the header has no binary marker, and the objects are not stored in object streams and the
+    /// cross-reference stream is a table (both are binary). `Auto` is off. Forcing object streams
+    /// on at the same time is an error.
+    pub ascii_only: Choice,
     /// Compress the streams (content streams, images, ICC profiles, object streams, ...) with Flate.
     /// `Auto` does. Data that is given already encoded (the data of a JPEG or PNG file) is copied
     /// as it is, whatever this says.
@@ -172,6 +183,7 @@ impl Choice {
 /// What the options come to for a document.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) struct Resolved {
+    pub ascii_only: bool,
     pub object_streams: bool,
     pub compress_streams: bool,
 }
@@ -183,6 +195,12 @@ impl WriteOptions {
         self
     }
 
+    /// Sets whether the file has only ASCII bytes.
+    pub fn with_ascii_only(mut self, choice: Choice) -> Self {
+        self.ascii_only = choice;
+        self
+    }
+
     /// Sets whether the streams are compressed.
     pub fn with_compression(mut self, choice: Choice) -> Self {
         self.compress_streams = choice;
@@ -190,8 +208,21 @@ impl WriteOptions {
     }
 
     pub(crate) fn resolve(&self, version: Version, pdfa: Option<PdfAPart>) -> Result<Resolved, ConformanceError> {
+        let ascii_only = self.ascii_only == Choice::On;
+        let object_streams = if ascii_only {
+            if self.object_streams == Choice::On {
+                return Err(ConformanceError::Conflict {
+                    feature: Feature::ObjectStreams,
+                    reason: "ASCII-only output (object streams and the cross-reference stream are binary)",
+                });
+            }
+            false
+        } else {
+            self.object_streams.resolve(Feature::ObjectStreams, version, pdfa)?
+        };
         Ok(Resolved {
-            object_streams: self.object_streams.resolve(Feature::ObjectStreams, version, pdfa)?,
+            ascii_only,
+            object_streams,
             // nothing that is supported forbids it
             compress_streams: self.compress_streams != Choice::Off,
         })
@@ -209,6 +240,7 @@ impl<'a> DocumentContext<'a> {
     /// written.
     pub fn set_pdfa(&mut self, part: PdfAPart) -> std::io::Result<()> {
         let resolved = self.options.resolve(self.version, Some(part))?;
+        self.check_encoding_unchanged(&resolved)?;
         self.pdfa = Some(part);
         self.resolved = resolved;
         Ok(())
@@ -222,8 +254,27 @@ impl<'a> DocumentContext<'a> {
     /// Sets the options. Fails, and changes nothing, if they ask for something that the version
     /// or the PDF/A part of the document does not allow.
     pub fn set_options(&mut self, options: WriteOptions) -> std::io::Result<()> {
-        self.resolved = options.resolve(self.version, self.pdfa)?;
+        let resolved = options.resolve(self.version, self.pdfa)?;
+        self.check_encoding_unchanged(&resolved)?;
+        self.resolved = resolved;
         self.options = options;
+        Ok(())
+    }
+
+    /// Whether the file has only ASCII bytes.
+    pub fn ascii_only(&self) -> bool {
+        self.resolved.ascii_only
+    }
+
+    /// Whether a file that has begun can be written with `resolved`: ASCII-only output cannot be
+    /// switched on or off once there is a header.
+    fn check_encoding_unchanged(&self, resolved: &Resolved) -> std::io::Result<()> {
+        if self.header_written && resolved.ascii_only != self.resolved.ascii_only {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "ASCII-only output cannot be changed after the first object is written",
+            ));
+        }
         Ok(())
     }
 
@@ -341,6 +392,30 @@ impl AllowsObjectStreams for NoStandard {}
 impl AllowsObjectStreams for PdfA2 {}
 impl AllowsObjectStreams for PdfA3 {}
 
+/// How the bytes of the file may look, as a type, for [`OutputProfile`].
+pub trait Encoding {
+    /// Whether the file may only have ASCII bytes.
+    const ASCII: bool;
+}
+
+/// The file may have any bytes (the default).
+#[derive(Debug, Copy, Clone)]
+pub enum Binary {}
+/// The file has only ASCII bytes (see `WriteOptions::ascii_only`).
+#[derive(Debug, Copy, Clone)]
+pub enum AsciiOnly {}
+
+impl Encoding for Binary {
+    const ASCII: bool = false;
+}
+impl Encoding for AsciiOnly {
+    const ASCII: bool = true;
+}
+
+/// The encodings that may have binary data, like object streams.
+pub trait AllowsBinary: Encoding {}
+impl AllowsBinary for Binary {}
+
 /// The settings of a document that decide what it may have, as types, and the choices that are
 /// made within them. A choice that the version and standard do not allow is a type error, because
 /// the method that forces it is only there when they allow it:
@@ -358,6 +433,12 @@ impl AllowsObjectStreams for PdfA3 {}
 /// ```
 ///
 /// ```compile_fail
+/// use lemon_pdf::conformance::{AsciiOnly, OutputProfile, PdfA2, V17};
+/// // object streams are binary
+/// let _ = OutputProfile::<V17, PdfA2, AsciiOnly>::new().force_object_streams();
+/// ```
+///
+/// ```compile_fail
 /// use lemon_pdf::conformance::{OutputProfile, V14};
 /// // object streams are a feature of PDF 1.5
 /// let _ = OutputProfile::<V14>::new().force_object_streams();
@@ -371,18 +452,18 @@ impl AllowsObjectStreams for PdfA3 {}
 /// The PDF/A parts have rules that are not about the features that are checked here (the XMP
 /// metadata, the output intent); the profile does not write those.
 #[derive(Debug)]
-pub struct OutputProfile<V: PdfVersion, S: Standard = NoStandard> {
+pub struct OutputProfile<V: PdfVersion, S: Standard = NoStandard, E: Encoding = Binary> {
     options: WriteOptions,
-    profile: std::marker::PhantomData<(V, S)>,
+    profile: std::marker::PhantomData<(V, S, E)>,
 }
 
-impl<V: PdfVersion, S: Standard> Default for OutputProfile<V, S> {
+impl<V: PdfVersion, S: Standard, E: Encoding> Default for OutputProfile<V, S, E> {
     fn default() -> Self {
         OutputProfile { options: WriteOptions::default(), profile: std::marker::PhantomData }
     }
 }
 
-impl<V: PdfVersion, S: Standard> OutputProfile<V, S> {
+impl<V: PdfVersion, S: Standard, E: Encoding> OutputProfile<V, S, E> {
     pub fn new() -> Self {
         Self::default()
     }
@@ -405,13 +486,17 @@ impl<V: PdfVersion, S: Standard> OutputProfile<V, S> {
         if let Some(part) = S::PDFA {
             context.set_pdfa(part)?;
         }
+        let mut options = self.options;
+        if E::ASCII {
+            options.ascii_only = Choice::On;
+        }
         // the options of a profile are allowed by its types, so this does not fail
-        context.set_options(self.options)?;
+        context.set_options(options)?;
         Ok(context)
     }
 }
 
-impl<V: AtLeast15, S: AllowsObjectStreams> OutputProfile<V, S> {
+impl<V: AtLeast15, S: AllowsObjectStreams, E: AllowsBinary> OutputProfile<V, S, E> {
     /// Always uses object streams (the default is to use them where the profile allows).
     pub fn force_object_streams(mut self) -> Self {
         self.options.object_streams = Choice::On;

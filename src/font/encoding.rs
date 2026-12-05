@@ -1686,9 +1686,7 @@ mod tests {
         };
         let mut buffer = Vec::new();
         encoding
-            .write(&mut Formatter {
-                writer: &mut buffer,
-            })
+            .write(&mut Formatter::new(&mut buffer))
             .unwrap();
         assert_eq!(
             String::from_utf8(buffer).unwrap(),

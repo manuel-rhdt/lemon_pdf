@@ -100,7 +100,7 @@ impl ContentWriter {
     /// Writes an operator with its operands, for the operators that have no method.
     pub fn write_operator(&mut self, operator: &str, operands: &[&dyn PdfFormat]) -> Result<()> {
         for operand in operands {
-            operand.write(&mut Formatter { writer: &mut self.stream })?;
+            operand.write(&mut Formatter::new(&mut self.stream))?;
             write!(self.stream, " ")?;
         }
         write!(self.stream, "{} ", operator)

@@ -429,13 +429,22 @@ pub struct PngPredictor {
 
 impl PdfFormat for PngPredictor {
     fn write(&self, output: &mut Formatter) -> Result<()> {
+        if output.ascii {
+            // the stream has two filters then (base 85 and Flate), and the parameters are the
+            // ones of the second (ISO 32000-1, Table 5)
+            output.write_all(b"[ null ")?;
+        }
         output
             .format_dictionary()
             .key_value("Predictor", &self.predictor)
             .key_value("Colors", &self.colors)
             .key_value("BitsPerComponent", &self.bits_per_component)
             .key_value("Columns", &self.columns)
-            .finish()
+            .finish()?;
+        if output.ascii {
+            output.write_all(b" ]")?;
+        }
+        Ok(())
     }
 }
 

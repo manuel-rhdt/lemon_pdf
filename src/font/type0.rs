@@ -173,9 +173,7 @@ mod tests {
     fn written(object: &dyn PdfFormat) -> String {
         let mut buffer = Vec::new();
         object
-            .write(&mut Formatter {
-                writer: &mut buffer,
-            })
+            .write(&mut Formatter::new(&mut buffer))
             .unwrap();
         String::from_utf8(buffer).unwrap()
     }

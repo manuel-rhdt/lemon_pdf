@@ -61,6 +61,78 @@ impl std::fmt::Display for Version {
     }
 }
 
+/// The XML text with every character that is not ASCII written as a character reference, for an
+/// ASCII-only file. Characters can only be written so in the text and in the values of attributes:
+/// in a name, a comment, a CDATA section or a processing instruction there is no way, which is an
+/// error (except the byte order mark in the `begin` of `<?xpacket`, which is left out: the text
+/// is UTF-8 and ASCII is, too).
+fn ascii_xml(text: &str) -> Result<String, Error> {
+    let bad = |what: &str| {
+        Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("the XMP packet has a character that is not ASCII in {what}, which an ASCII-only file cannot have"),
+        )
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    'markup: while !rest.is_empty() {
+        for (start, end, what) in [
+            ("<?", "?>", "a processing instruction"),
+            ("<!--", "-->", "a comment"),
+            ("<![CDATA[", "]]>", "a CDATA section"),
+        ] {
+            if rest.starts_with(start) {
+                let len = rest.find(end).map_or(rest.len(), |i| i + end.len());
+                let (markup, tail) = rest.split_at(len);
+                let markup = if start == "<?" && markup.starts_with("<?xpacket") {
+                    std::borrow::Cow::Owned(markup.replace('\u{FEFF}', ""))
+                } else {
+                    std::borrow::Cow::Borrowed(markup)
+                };
+                if !markup.is_ascii() {
+                    return Err(bad(what));
+                }
+                out.push_str(&markup);
+                rest = tail;
+                continue 'markup;
+            }
+        }
+        if rest.starts_with('<') {
+            // a tag: the values of the attributes can have references, the names cannot
+            let mut quote = None;
+            let mut len = rest.len();
+            for (index, c) in rest.char_indices() {
+                match (quote, c) {
+                    (None, '"' | '\'') => quote = Some(c),
+                    (Some(open), c) if c == open => quote = None,
+                    (None, '>') => {
+                        out.push('>');
+                        len = index + 1;
+                        break;
+                    }
+                    (None, c) if !c.is_ascii() => return Err(bad("the name of an element or attribute")),
+                    _ => {}
+                }
+                push_ascii(&mut out, c);
+            }
+            rest = &rest[len..];
+        } else {
+            let c = rest.chars().next().expect("the text is not empty");
+            push_ascii(&mut out, c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    Ok(out)
+}
+
+fn push_ascii(out: &mut String, c: char) {
+    if c.is_ascii() {
+        out.push(c);
+    } else {
+        out.push_str(&format!("&#x{:X};", u32::from(c)));
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct OffsetTrackingWriter<T> {
     offset: u64,
@@ -194,6 +266,8 @@ pub struct DocumentContext<'a> {
     dangling_references: HashSet<RawIndirectReference>,
     /// The ICC profiles that were written, by the key that `icc_color_space` was given.
     icc_profiles: std::collections::HashMap<String, IndirectReference<Stream<IccProfileDict>>>,
+    /// Whether the header is written, which fixes how the file is encoded.
+    pub(crate) header_written: bool,
     /// What the caller asked for (see `set_options`).
     pub(crate) options: crate::conformance::WriteOptions,
     /// What the options and the document (version, PDF/A part) come to.
@@ -232,6 +306,7 @@ impl<'a> DocumentContext<'a> {
             document_info: Default::default(),
             dangling_references: Default::default(),
             icc_profiles: Default::default(),
+            header_written: false,
             options: Default::default(),
             // `Auto`: object streams are a feature of PDF 1.5
             resolved: crate::conformance::WriteOptions::default().resolve(version, None).expect("`Auto` is never an error"),
@@ -252,13 +327,21 @@ impl<'a> DocumentContext<'a> {
             page_labels: None,
             output_intents: Vec::new(),
         });
-        context.start_pdf()?;
         Ok(context)
     }
 
+    /// Writes the header before the first object. (It is not written when the document is made,
+    /// so that the options that decide how it looks can be set first.)
     fn start_pdf(&mut self) -> Result<(), Error> {
+        if self.header_written {
+            return Ok(());
+        }
+        self.header_written = true;
         writeln!(self.output, "{}", self.version.header())?;
-        self.output.write_all(b"%\xff\xff\xff\xff\n")?;
+        if !self.resolved.ascii_only {
+            // the comment with bytes above 127 tells tools that the file is binary
+            self.output.write_all(b"%\xff\xff\xff\xff\n")?;
+        }
         Ok(())
     }
 
@@ -297,8 +380,9 @@ impl<'a> DocumentContext<'a> {
         object: T,
         reference: RawIndirectReference,
     ) -> Result<(), Error> {
+        self.start_pdf()?;
         let mut bytes = Vec::new();
-        object.write_indirect(&mut Formatter { writer: &mut bytes })?;
+        object.write_indirect(&mut Formatter::new(&mut bytes).with_ascii(self.resolved.ascii_only))?;
 
         if self.resolved.object_streams && reference.1 == 0 && !T::IS_STREAM {
             self.pending_bytes += bytes.len();
@@ -413,7 +497,10 @@ impl<'a> DocumentContext<'a> {
     /// the XMP packet `xmp`. The stream is not compressed, so that tools that do not parse PDF can
     /// find the metadata (as XMP recommends).
     pub fn set_metadata(&mut self, xmp: &str) -> Result<(), Error> {
-        let stream = Stream::new(MetadataDict {}, xmp.as_bytes().to_vec());
+        // the packet has to be readable as it is, so it is not filtered, and in an ASCII-only file
+        // its characters are written as references
+        let data = if self.resolved.ascii_only { ascii_xml(xmp)? } else { xmp.to_owned() };
+        let stream = Stream::new(MetadataDict {}, data.into_bytes()).keep_unfiltered();
         let reference = self.write_object(stream)?;
         if let Some(catalog) = self.document_catalog.as_mut() {
             catalog.metadata = Some(reference);
@@ -618,6 +705,7 @@ impl<'a> DocumentContext<'a> {
     }
     /// Finish the `Context` and flush all remaining writes.
     pub fn finish(mut self) -> Result<(), Error> {
+        self.start_pdf()?;
         let document_catalog = self.write_document_catalog()?;
         let document_info = if !self.document_info.is_empty() {
             Some(self.write_document_info()?)
@@ -653,5 +741,35 @@ impl<'a> DocumentContext<'a> {
 
     pub(crate) fn current_offset(&self) -> u64 {
         self.output.offset()
+    }
+}
+
+#[cfg(test)]
+mod ascii_xml_tests {
+    use super::ascii_xml;
+
+    #[test]
+    fn characters_in_text_and_values_become_references() {
+        assert_eq!(
+            ascii_xml("<a b=\"für\">€ & ä</a>").unwrap(),
+            "<a b=\"f&#xFC;r\">&#x20AC; & &#xE4;</a>"
+        );
+        assert_eq!(ascii_xml("plain <b/>").unwrap(), "plain <b/>");
+        assert_eq!(ascii_xml("<a b='x>y'>ü</a>").unwrap(), "<a b='x>y'>&#xFC;</a>");
+    }
+
+    #[test]
+    fn the_byte_order_mark_of_the_packet_is_left_out() {
+        assert_eq!(
+            ascii_xml("<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x/>").unwrap(),
+            "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x/>"
+        );
+    }
+
+    #[test]
+    fn places_without_references_are_errors() {
+        for bad in ["<ä/>", "<a ä=\"1\"/>", "<!-- ü -->", "<![CDATA[ü]]>", "<?pi ü?>"] {
+            assert!(ascii_xml(bad).is_err(), "{bad}");
+        }
     }
 }

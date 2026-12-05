@@ -200,11 +200,11 @@ mod tests {
         let mut text = Vec::new();
         let mut descriptor = FontDescriptor::new(Name::from("ABCDEF+Test"));
         descriptor.cid_set = Some(IndirectReference::new(7, 0));
-        descriptor.write(&mut crate::object::Formatter { writer: &mut text }).unwrap();
+        descriptor.write(&mut crate::object::Formatter::new(&mut text)).unwrap();
         let text = String::from_utf8(text).unwrap();
         assert!(text.contains("/CIDSet 7 0 R"), "{}", text);
         let mut plain = Vec::new();
-        FontDescriptor::new(Name::from("ABCDEF+Test")).write(&mut crate::object::Formatter { writer: &mut plain }).unwrap();
+        FontDescriptor::new(Name::from("ABCDEF+Test")).write(&mut crate::object::Formatter::new(&mut plain)).unwrap();
         assert!(!String::from_utf8(plain).unwrap().contains("CIDSet"));
     }
 }
