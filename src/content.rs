@@ -19,7 +19,7 @@ use crate as lemon_pdf;
 
 use crate::graphics_state::{FillRule, LineCap, LineJoin, RenderingIntent};
 use crate::object::Precise;
-use crate::object::{write_literal_string, Formatter, IndirectReference, Name, PdfFormat, WriteEscaped};
+use crate::object::{write_literal_string, Formatter, IndirectReference, Name, PdfFormat, TextString, WriteEscaped};
 use crate::form::{FormDict, FormXObject, TransparencyGroup};
 use crate::pagetree::Page;
 use crate::pattern::{TilingPattern, TilingPatternDict};
@@ -33,8 +33,26 @@ pub struct Pt(pub f64);
 
 /// A transformation matrix `[a b c d e f]` (ISO 32000-1, 8.3.3), as the operands of the `cm`
 /// operator: a point (`x`, `y`) is mapped to (`a*x + c*y + e`, `b*x + d*y + f`).
-#[derive(Debug, Copy, Clone, PartialEq, PdfFormat)]
+///
+/// The linear part `a`..`d` is written with up to six decimals (a scale of 0.001 or a rotation
+/// would be lost with two); the translation `e` and `f` is in the units of the space and has two.
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub struct Matrix(pub [f64; 6]);
+
+impl PdfFormat for Matrix {
+    fn write(&self, output: &mut Formatter) -> Result<()> {
+        let [a, b, c, d, e, f] = self.0;
+        write!(output, "[ ")?;
+        for linear in [a, b, c, d] {
+            Precise(linear).write(output)?;
+            write!(output, " ")?;
+        }
+        e.write(output)?;
+        write!(output, " ")?;
+        f.write(output)?;
+        write!(output, " ]")
+    }
+}
 
 impl Matrix {
     pub const IDENTITY: Matrix = Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
@@ -50,6 +68,51 @@ impl Matrix {
     pub fn scale(x: f64, y: f64) -> Self {
         Matrix([x, 0.0, 0.0, y, 0.0, 0.0])
     }
+}
+
+/// The kind of an artifact (ISO 32000-1, 14.8.2.2.2, table 330).
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ArtifactType {
+    /// Running headers and footers, page numbers, watermarks.
+    Pagination,
+    /// Decoration of the layout, like rules and boxes.
+    Layout,
+    /// The production aids of a page, like cut marks.
+    Page,
+    /// The background of a page or of a part of it.
+    Background,
+}
+
+impl PdfFormat for ArtifactType {
+    fn write(&self, output: &mut Formatter) -> Result<()> {
+        Name::from_static(match self {
+            ArtifactType::Pagination => "Pagination",
+            ArtifactType::Layout => "Layout",
+            ArtifactType::Page => "Page",
+            ArtifactType::Background => "Background",
+        })
+        .write(output)
+    }
+}
+
+#[derive(Debug, PdfFormat)]
+#[omit_type(true)]
+struct McidProperties {
+    #[rename("MCID")]
+    mcid: i64,
+}
+
+#[derive(Debug, PdfFormat)]
+#[omit_type(true)]
+struct ActualTextProperties {
+    actual_text: TextString,
+}
+
+#[derive(Debug, PdfFormat)]
+#[omit_type(true)]
+struct ArtifactProperties {
+    #[rename("Type")]
+    kind: ArtifactType,
 }
 
 /// The dictionary of a content stream, which has no entries besides `Length` and `Filter`.
@@ -121,7 +184,7 @@ impl ContentWriter {
     /// `cm`: concatenates `matrix` to the current transformation matrix.
     pub fn concatenate_matrix(&mut self, matrix: Matrix) -> Result<()> {
         let [a, b, c, d, e, f] = matrix.0;
-        self.write_operator("cm", &[&a, &b, &c, &d, &e, &f])
+        self.write_operator("cm", &[&Precise(a), &Precise(b), &Precise(c), &Precise(d), &e, &f])
     }
 
     /// `w`
@@ -302,7 +365,7 @@ impl ContentWriter {
     /// `Tm`: sets the text matrix and the text line matrix.
     pub fn set_text_matrix(&mut self, matrix: Matrix) -> Result<()> {
         let [a, b, c, d, e, f] = matrix.0;
-        self.write_operator("Tm", &[&a, &b, &c, &d, &e, &f])
+        self.write_operator("Tm", &[&Precise(a), &Precise(b), &Precise(c), &Precise(d), &e, &f])
     }
 
     /// `Tr`: 0 fills, 1 strokes, 2 fills and strokes, 3 neither (ISO 32000-1, 9.3.6).
@@ -350,6 +413,31 @@ impl ContentWriter {
     /// `BDC`: `properties` is a property list (a dictionary).
     pub fn begin_marked_content_with_properties(&mut self, tag: &Name, properties: &dyn PdfFormat) -> Result<()> {
         self.write_operator("BDC", &[tag, properties])
+    }
+
+    /// `BDC` of a piece of content that the structure tree refers to: the property list is
+    /// `<< /MCID mcid >>` (ISO 32000-1, 14.7.4.4). `tag` is the structure type (`P`, `H1`, ...).
+    pub fn begin_structure_content(&mut self, tag: &Name, mcid: i64) -> Result<()> {
+        self.begin_marked_content_with_properties(tag, &McidProperties { mcid })
+    }
+
+    /// `BDC` of a `/Span` that has `text` as its replacement text, for what is shown with glyphs
+    /// that do not say it (ISO 32000-1, 14.9.4).
+    pub fn begin_actual_text(&mut self, text: &str) -> Result<()> {
+        self.begin_marked_content_with_properties(
+            &Name::from_static("Span"),
+            &ActualTextProperties { actual_text: TextString(text.to_owned()) },
+        )
+    }
+
+    /// Starts an artifact (ISO 32000-1, 14.8.2.2): content that is not part of the document's
+    /// structure, as `BMC /Artifact`, or with the `kind` as `BDC /Artifact << /Type kind >>`.
+    pub fn begin_artifact(&mut self, kind: Option<ArtifactType>) -> Result<()> {
+        let tag = Name::from_static("Artifact");
+        match kind {
+            None => self.begin_marked_content(&tag),
+            Some(kind) => self.begin_marked_content_with_properties(&tag, &ArtifactProperties { kind }),
+        }
     }
 
     /// `EMC`
@@ -448,5 +536,43 @@ impl PageContext<'_, '_> {
         }
         let key = self.resources.add_ext_gstate(state);
         self.content.set_ext_gstate(&key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn content(build: impl FnOnce(&mut ContentWriter) -> Result<()>) -> String {
+        let mut writer = ContentWriter::new(None);
+        build(&mut writer).unwrap();
+        let stream = Stream::from_encoder(ContentStreamDict {}, writer.into_encoder()).unwrap();
+        String::from_utf8(stream.bytes().to_vec()).unwrap()
+    }
+
+    fn written(object: &dyn PdfFormat) -> String {
+        let mut buffer = Vec::new();
+        object.write(&mut Formatter::new(&mut buffer)).unwrap();
+        String::from_utf8(buffer).unwrap()
+    }
+
+    #[test]
+    fn matrix_keeps_six_decimals_of_the_linear_part() {
+        let matrix = Matrix::new(0.001234, -0.5, 0.000_001, 2.0, 10.123, -4.5);
+        assert_eq!(written(&matrix), "[ 0.001234 -0.5 0.000001 2 10.12 -4.5 ]");
+        assert_eq!(content(|c| c.concatenate_matrix(matrix)), "0.001234 -0.5 0.000001 2 10.12 -4.5 cm ");
+        assert_eq!(content(|c| c.set_text_matrix(matrix)), "0.001234 -0.5 0.000001 2 10.12 -4.5 Tm ");
+    }
+
+    #[test]
+    fn marked_content_operators() {
+        assert_eq!(content(|c| c.begin_structure_content(&Name::from_static("H1"), 7)), "/H1 << /MCID 7\n>> BDC ");
+        assert_eq!(content(|c| c.begin_artifact(None)), "/Artifact BMC ");
+        assert_eq!(
+            content(|c| c.begin_artifact(Some(ArtifactType::Pagination))),
+            "/Artifact << /Type /Pagination\n>> BDC "
+        );
+        assert_eq!(content(|c| c.begin_actual_text("fi")), "/Span << /ActualText (fi)\n>> BDC ");
+        assert_eq!(content(|c| c.begin_actual_text("für")), "/Span << /ActualText <FEFF006600FC0072>\n>> BDC ");
     }
 }
