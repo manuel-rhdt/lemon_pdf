@@ -235,91 +235,125 @@ impl<'a> DocumentContext<'a> {
     }
 }
 
-/// A profile that a document is written for, known at compile time: a version of PDF, and
-/// perhaps a part of PDF/A. See [`DocumentBuilder`].
-pub trait Profile {
-    /// The version of the file.
+/// A version of PDF as a type, for [`OutputProfile`]. The versions form a ladder: a feature that
+/// PDF 1.5 introduced needs `AtLeast15`, which every later version implements as well.
+pub trait PdfVersion {
+    /// The version.
     const VERSION: Version;
-    /// The part of PDF/A that the file conforms to, if it does.
-    const PDFA: Option<PdfAPart>;
 }
 
-/// The profiles that [`DocumentBuilder`] knows. The PDF/A ones write the header of PDF 1.7, which
-/// every part allows.
-macro_rules! profiles {
-    ($($(#[$doc:meta])* $name:ident($version:ident, $pdfa:expr);)*) => {$(
+/// Every version that is supported is at least this one.
+pub trait AtLeast14: PdfVersion {}
+/// PDF 1.5 or later.
+pub trait AtLeast15: AtLeast14 {}
+/// PDF 1.6 or later.
+pub trait AtLeast16: AtLeast15 {}
+/// PDF 1.7 or later.
+pub trait AtLeast17: AtLeast16 {}
+
+macro_rules! ladder {
+    ($($(#[$doc:meta])* $name:ident = $version:ident: $($rung:ident),*;)*) => {$(
         $(#[$doc])*
         #[derive(Debug, Copy, Clone)]
         pub enum $name {}
-        impl Profile for $name {
+        impl PdfVersion for $name {
             const VERSION: Version = Version::$version;
-            const PDFA: Option<PdfAPart> = $pdfa;
         }
+        $(impl $rung for $name {})*
     )*};
 }
 
-profiles! {
+ladder! {
     /// PDF 1.4.
-    Pdf14(Pdf1_4, None);
+    V14 = Pdf1_4: AtLeast14;
     /// PDF 1.5.
-    Pdf15(Pdf1_5, None);
+    V15 = Pdf1_5: AtLeast14, AtLeast15;
     /// PDF 1.6.
-    Pdf16(Pdf1_6, None);
+    V16 = Pdf1_6: AtLeast14, AtLeast15, AtLeast16;
     /// PDF 1.7.
-    Pdf17(Pdf1_7, None);
-    /// PDF/A-1 (ISO 19005-1).
-    PdfA1(Pdf1_7, Some(PdfAPart::Part1));
-    /// PDF/A-2 (ISO 19005-2).
-    PdfA2(Pdf1_7, Some(PdfAPart::Part2));
-    /// PDF/A-3 (ISO 19005-3).
-    PdfA3(Pdf1_7, Some(PdfAPart::Part3));
+    V17 = Pdf1_7: AtLeast14, AtLeast15, AtLeast16, AtLeast17;
 }
 
-/// The profiles that may have object streams.
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` does not allow object streams",
-    label = "object streams cannot be forced on in this profile",
-    note = "leave it to the default (`Choice::Auto` picks no object streams here) or call `without_object_streams`"
-)]
-pub trait AllowsObjectStreams: Profile {}
+/// A standard that a document conforms to, as a type, for [`OutputProfile`].
+pub trait Standard {
+    /// The part of PDF/A, if it is one.
+    const PDFA: Option<PdfAPart>;
+}
 
-impl AllowsObjectStreams for Pdf15 {}
-impl AllowsObjectStreams for Pdf16 {}
-impl AllowsObjectStreams for Pdf17 {}
+/// No standard: only the version limits what the document may have.
+#[derive(Debug, Copy, Clone)]
+pub enum NoStandard {}
+/// PDF/A-1 (ISO 19005-1).
+#[derive(Debug, Copy, Clone)]
+pub enum PdfA1 {}
+/// PDF/A-2 (ISO 19005-2).
+#[derive(Debug, Copy, Clone)]
+pub enum PdfA2 {}
+/// PDF/A-3 (ISO 19005-3).
+#[derive(Debug, Copy, Clone)]
+pub enum PdfA3 {}
+
+impl Standard for NoStandard {
+    const PDFA: Option<PdfAPart> = None;
+}
+impl Standard for PdfA1 {
+    const PDFA: Option<PdfAPart> = Some(PdfAPart::Part1);
+}
+impl Standard for PdfA2 {
+    const PDFA: Option<PdfAPart> = Some(PdfAPart::Part2);
+}
+impl Standard for PdfA3 {
+    const PDFA: Option<PdfAPart> = Some(PdfAPart::Part3);
+}
+
+/// The standards that allow object streams (the version has to as well: `AtLeast15`).
+pub trait AllowsObjectStreams: Standard {}
+impl AllowsObjectStreams for NoStandard {}
 impl AllowsObjectStreams for PdfA2 {}
 impl AllowsObjectStreams for PdfA3 {}
 
-/// Makes a [`DocumentContext`] for a profile that is known at compile time. A choice that the
-/// profile does not allow is a type error, because the method that forces it is only there for
-/// the profiles that allow it:
+/// The settings of a document that decide what it may have, as types, and the choices that are
+/// made within them. A choice that the version and standard do not allow is a type error, because
+/// the method that forces it is only there when they allow it:
 ///
 /// ```
-/// use lemon_pdf::conformance::{DocumentBuilder, PdfA2};
-/// let context = DocumentBuilder::<PdfA2>::new().force_object_streams().build(Vec::new()).unwrap();
+/// use lemon_pdf::conformance::{OutputProfile, PdfA2, V17};
+/// let context = OutputProfile::<V17, PdfA2>::new().force_object_streams().build(Vec::new()).unwrap();
 /// assert!(context.object_streams());
 /// ```
 ///
 /// ```compile_fail
-/// use lemon_pdf::conformance::{DocumentBuilder, PdfA1};
+/// use lemon_pdf::conformance::{OutputProfile, PdfA1, V17};
 /// // PDF/A-1 has no object streams
-/// let _ = DocumentBuilder::<PdfA1>::new().force_object_streams();
+/// let _ = OutputProfile::<V17, PdfA1>::new().force_object_streams();
 /// ```
 ///
-/// When the profile is only known when the program runs, use `DocumentContext::set_pdfa` and
-/// `set_options`, which check the same rules at runtime.
+/// ```compile_fail
+/// use lemon_pdf::conformance::{OutputProfile, V14};
+/// // object streams are a feature of PDF 1.5
+/// let _ = OutputProfile::<V14>::new().force_object_streams();
+/// ```
+///
+/// Only what decides validity is in the type; the choices that are always allowed are values
+/// ([`WriteOptions`]). `build` returns the ordinary [`DocumentContext`], so the types do not
+/// spread through the rest of the API. When the profile is only known when the program runs, use
+/// `DocumentContext::set_pdfa` and `set_options`, which check the same rules at runtime.
+///
+/// The PDF/A parts have rules that are not about the features that are checked here (the XMP
+/// metadata, the output intent); the profile does not write those.
 #[derive(Debug)]
-pub struct DocumentBuilder<P: Profile> {
+pub struct OutputProfile<V: PdfVersion, S: Standard = NoStandard> {
     options: WriteOptions,
-    profile: std::marker::PhantomData<P>,
+    profile: std::marker::PhantomData<(V, S)>,
 }
 
-impl<P: Profile> Default for DocumentBuilder<P> {
+impl<V: PdfVersion, S: Standard> Default for OutputProfile<V, S> {
     fn default() -> Self {
-        DocumentBuilder { options: WriteOptions::default(), profile: std::marker::PhantomData }
+        OutputProfile { options: WriteOptions::default(), profile: std::marker::PhantomData }
     }
 }
 
-impl<P: Profile> DocumentBuilder<P> {
+impl<V: PdfVersion, S: Standard> OutputProfile<V, S> {
     pub fn new() -> Self {
         Self::default()
     }
@@ -332,17 +366,17 @@ impl<P: Profile> DocumentBuilder<P> {
 
     /// Writes the document to `writer`.
     pub fn build<'a, W: std::io::Write + 'a>(self, writer: W) -> std::io::Result<DocumentContext<'a>> {
-        let mut context = DocumentContext::with_writer(writer, P::VERSION)?;
-        if let Some(part) = P::PDFA {
+        let mut context = DocumentContext::with_writer(writer, V::VERSION)?;
+        if let Some(part) = S::PDFA {
             context.set_pdfa(part)?;
         }
-        // the options of a builder are allowed by the profile, so this does not fail
+        // the options of a profile are allowed by its types, so this does not fail
         context.set_options(self.options)?;
         Ok(context)
     }
 }
 
-impl<P: AllowsObjectStreams> DocumentBuilder<P> {
+impl<V: AtLeast15, S: AllowsObjectStreams> OutputProfile<V, S> {
     /// Always uses object streams (the default is to use them where the profile allows).
     pub fn force_object_streams(mut self) -> Self {
         self.options.object_streams = Choice::On;
@@ -437,33 +471,41 @@ mod tests {
         assert!(context.object_streams());
     }
 
-    /// The traits of the profiles say what `Feature::check` says.
+    /// The traits say what `Feature::check` says, for every version and standard.
     #[test]
     fn the_capability_traits_follow_the_rules() {
-        fn allows<P: AllowsObjectStreams>() {
-            assert!(Feature::ObjectStreams.check(P::VERSION, P::PDFA).is_ok());
+        fn allowed<V: PdfVersion, S: Standard>() -> bool {
+            Feature::ObjectStreams.check(V::VERSION, S::PDFA).is_ok()
         }
-        fn forbids<P: Profile>() {
-            assert!(Feature::ObjectStreams.check(P::VERSION, P::PDFA).is_err());
+        fn version_allows<V: AtLeast15>() {
+            assert!(Feature::ObjectStreams.min_version() <= V::VERSION);
         }
-        // every profile is in one of the two lists
-        allows::<Pdf15>();
-        allows::<Pdf16>();
-        allows::<Pdf17>();
-        allows::<PdfA2>();
-        allows::<PdfA3>();
-        forbids::<Pdf14>();
-        forbids::<PdfA1>();
+        fn standard_allows<S: AllowsObjectStreams>() {
+            assert!(allowed::<V17, S>());
+        }
+        // every version and standard is in one of the two lists
+        version_allows::<V15>();
+        version_allows::<V16>();
+        version_allows::<V17>();
+        assert!(Feature::ObjectStreams.min_version() > V14::VERSION);
+        standard_allows::<NoStandard>();
+        standard_allows::<PdfA2>();
+        standard_allows::<PdfA3>();
+        assert!(!allowed::<V17, PdfA1>());
+        // a rung of the ladder is the version it is named for
+        assert_eq!(V15::VERSION, Version::Pdf1_5);
+        assert_eq!(V17::VERSION, Version::Pdf1_7);
     }
 
     #[test]
-    fn a_builder_makes_the_document_of_its_profile() {
-        let context = DocumentBuilder::<PdfA1>::new().build(Vec::new()).unwrap();
+    fn a_profile_makes_the_document_of_its_types() {
+        let context = OutputProfile::<V17, PdfA1>::new().build(Vec::new()).unwrap();
         assert_eq!(context.pdfa(), Some(PdfAPart::Part1));
         assert!(!context.object_streams());
-        let context = DocumentBuilder::<Pdf17>::new().without_object_streams().build(Vec::new()).unwrap();
+        let context = OutputProfile::<V17>::new().without_object_streams().build(Vec::new()).unwrap();
         assert!(!context.object_streams());
-        let context = DocumentBuilder::<Pdf17>::new().build(Vec::new()).unwrap();
-        assert!(context.object_streams());
+        assert!(OutputProfile::<V17>::new().build(Vec::new()).unwrap().object_streams());
+        assert!(!OutputProfile::<V14>::new().build(Vec::new()).unwrap().object_streams());
+        assert!(OutputProfile::<V15, PdfA3>::new().force_object_streams().build(Vec::new()).unwrap().object_streams());
     }
 }
