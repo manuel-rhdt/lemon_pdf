@@ -8,8 +8,19 @@ use std::path::Path;
 use std::{char, u32};
 use std::{env, fs};
 
-use inflector::cases::pascalcase::to_pascal_case;
-use inflector::cases::snakecase::to_snake_case;
+
+/// `Times-BoldItalic` as `TimesBoldItalic`: the parts of a font name, without the separators, with a
+/// capital letter at the start of each.
+fn to_pascal_case(name: &str) -> String {
+    name.split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .flat_map(|part| {
+            let mut chars = part.chars();
+            let first = chars.next().into_iter().flat_map(char::to_uppercase);
+            first.chain(chars)
+        })
+        .collect()
+}
 
 const GLYPH_LIST: &str = "resources/font/adobe_glyph_list/glyphlist.txt";
 const GLYPH_LIST_ZAPF_DINGBATS: &str = "resources/font/adobe_glyph_list/zapfdingbats.txt";
@@ -66,7 +77,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .collect();
 
         let unicode_mapping_ident = Ident::new(
-            &format!("_{}_mapping", to_snake_case(&font_name)),
+            &format!("_{}_mapping", font_name.to_lowercase().replace(|c: char| !c.is_alphanumeric(), "_")),
             Span::call_site(),
         );
         let unicode_mapping =

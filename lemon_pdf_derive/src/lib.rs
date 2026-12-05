@@ -1,4 +1,3 @@
-use inflector::cases::pascalcase::to_pascal_case;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
@@ -225,6 +224,20 @@ fn impl_header(ast: &DeriveInput, trait_path: TokenStream, bound: TokenStream) -
     }
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
     quote! { impl #impl_generics #trait_path for #name #type_generics #where_clause }
+}
+
+/// `font_b_box` as `FontBBox`: the parts of a name, separated by anything that is not a letter or
+/// a digit, with the first letter of each in upper case. The rest of a part is left as it is, so
+/// that the name of a type (`CIDSet`) stays what it is.
+fn to_pascal_case(name: &str) -> String {
+    name.split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .flat_map(|part| {
+            let mut chars = part.chars();
+            let first = chars.next().into_iter().flat_map(char::to_uppercase);
+            first.chain(chars)
+        })
+        .collect()
 }
 
 fn is_option(ty: &Type) -> bool {
@@ -511,6 +524,17 @@ mod tests {
     fn attributes(source: &str) -> Result<StructAttr> {
         let ast: DeriveInput = syn::parse_str(&format!("{source} struct S;")).unwrap();
         parse_attributes(&ast.attrs)
+    }
+
+    #[test]
+    fn names_are_made_pascal_case() {
+        assert_eq!(to_pascal_case("font_b_box"), "FontBBox");
+        assert_eq!(to_pascal_case("stem_v"), "StemV");
+        assert_eq!(to_pascal_case("Times-BoldItalic"), "TimesBoldItalic");
+        assert_eq!(to_pascal_case("CIDSet"), "CIDSet");
+        assert_eq!(to_pascal_case("ExtGState"), "ExtGState");
+        assert_eq!(to_pascal_case("dw2"), "Dw2");
+        assert_eq!(to_pascal_case("_x__y_"), "XY");
     }
 
     #[test]
