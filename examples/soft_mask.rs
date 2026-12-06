@@ -31,7 +31,7 @@ use lemon_pdf::Pt;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create("soft_mask.pdf")?);
-    let mut context = OutputProfile::<V17>::new().build(&mut file);
+    let mut context = OutputProfile::<V17>::new().enable_compression().enable_object_streams().build(&mut file);
 
     // the mask: opaque on the left, transparent on the right
     let fade = Gradient::new(&[ColorStop::new(0.0, Gray(1.0)), ColorStop::new(1.0, Gray(0.0))])?

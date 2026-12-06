@@ -72,7 +72,7 @@ fn boundary(ox: f64, oy: f64) -> [Point; 12] {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create("shading_gallery.pdf")?);
-    let mut context = OutputProfile::<V17>::new().build(&mut file);
+    let mut context = OutputProfile::<V17>::new().enable_compression().enable_object_streams().build(&mut file);
 
     // type 2: an axial shading with four stops along a diagonal
     let (ox, oy) = panel_origin(0, 0);

@@ -270,8 +270,6 @@ pub struct DocumentContext<'a> {
     pub(crate) header_written: bool,
     /// What the options and the document (version, PDF/A part) come to.
     pub(crate) resolved: crate::conformance::Resolved,
-    /// What the configuration was asked to prefer.
-    pub(crate) preferences: crate::conformance::Preferences,
     /// The part of PDF/A that the document is written for (see `DocumentContext::new`).
     pub(crate) pdfa: Option<crate::conformance::PdfAPart>,
     /// The level of PDF/A that the document was created with.
@@ -310,12 +308,7 @@ impl<'a> DocumentContext<'a> {
             icc_profiles: Default::default(),
             header_written: false,
             // what `OutputProfile` makes of the version, unless `new` says otherwise
-            preferences: Default::default(),
-            resolved: crate::conformance::Resolved {
-                ascii_only: false,
-                object_streams: crate::conformance::Feature::ObjectStreams.check(version, None).is_ok(),
-                compress_streams: true,
-            },
+            resolved: crate::conformance::Resolved { ascii_only: false, object_streams: false, compress_streams: false },
             pdfa: None,
             pdfa_level: None,
             pending_objects: Vec::new(),

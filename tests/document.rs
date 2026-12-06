@@ -11,7 +11,7 @@ use encoding_rs::WINDOWS_1252;
 use flate2::read::ZlibDecoder;
 use lopdf::{Document, Object, ObjectId};
 
-use lemon_pdf::conformance::{ObjectStreamPreference, OutputProfile, StreamEncodingPreference, V17};
+use lemon_pdf::conformance::{OutputProfile, V17};
 use lemon_pdf::annotation::{Annotation, LinkAction, LinkAnnotation, UriAction};
 use lemon_pdf::font::builtin::BuiltInFont;
 use lemon_pdf::form::TransparencyGroup;
@@ -58,8 +58,8 @@ fn build_with(object_streams: bool, compressed: bool, fill: impl FnOnce(&mut Doc
     let mut output = Vec::new();
     {
         let profile = OutputProfile::<V17>::new();
-        let profile = if compressed { profile } else { profile.prefer_stream_encoding(StreamEncodingPreference::Uncompressed) };
-        let profile = if object_streams { profile } else { profile.prefer_object_streams(ObjectStreamPreference::Never) };
+        let profile = if compressed { profile.enable_compression() } else { profile };
+        let profile = if object_streams { profile.enable_object_streams() } else { profile };
         let mut context = profile.build(&mut output);
         assert_eq!(context.object_streams(), object_streams);
         fill(&mut context);

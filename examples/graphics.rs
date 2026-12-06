@@ -58,7 +58,7 @@ fn fading_disc(size: u32) -> Vec<u8> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create("graphics.pdf")?);
-    let mut context = OutputProfile::<V17>::new().build(&mut file);
+    let mut context = OutputProfile::<V17>::new().enable_compression().enable_object_streams().build(&mut file);
 
     let image = context.write_image(Image::from_rgba8(64, 64, &fading_disc(64))?)?;
 

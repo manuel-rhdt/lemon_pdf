@@ -29,7 +29,7 @@ use lemon_pdf::Pt;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create("shading.pdf")?);
-    let mut context = OutputProfile::<V17>::new().build(&mut file);
+    let mut context = OutputProfile::<V17>::new().enable_compression().enable_object_streams().build(&mut file);
 
     let rainbow = Gradient::new(&[
         ColorStop::new(0.0, Rgb(0.9, 0.2, 0.2)),
