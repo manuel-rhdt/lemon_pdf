@@ -31,7 +31,8 @@ use lemon_pdf::shading::{
     AxialShading, Circle, ColorStop, Gradient, Point, RadialShading, Rgb, Shading,
 };
 use lemon_pdf::content::ColorOperand;
-use lemon_pdf::{DocumentContext, Pt, Version};
+use lemon_pdf::conformance::{OutputProfile, V17};
+use lemon_pdf::Pt;
 
 const NAVY: Rgb = Rgb(0.06, 0.11, 0.18);
 const ORANGE: Rgb = Rgb(1.0, 0.42, 0.24);
@@ -71,7 +72,7 @@ fn boundary(ox: f64, oy: f64) -> [Point; 12] {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create("shading_gallery.pdf")?);
-    let mut context = DocumentContext::with_writer(&mut file, Version::Pdf1_7)?;
+    let mut context = OutputProfile::<V17>::new().build(&mut file);
 
     // type 2: an axial shading with four stops along a diagonal
     let (ox, oy) = panel_origin(0, 0);

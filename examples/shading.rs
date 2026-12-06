@@ -24,11 +24,12 @@ use lemon_pdf::shading::{
     AxialShading, Circle, ColorStop, Gradient, Point, RadialShading, Rgb, ShadingPattern,
 };
 use lemon_pdf::content::ColorOperand;
-use lemon_pdf::{DocumentContext, Pt, Version};
+use lemon_pdf::conformance::{OutputProfile, V17};
+use lemon_pdf::Pt;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create("shading.pdf")?);
-    let mut context = DocumentContext::with_writer(&mut file, Version::Pdf1_7)?;
+    let mut context = OutputProfile::<V17>::new().build(&mut file);
 
     let rainbow = Gradient::new(&[
         ColorStop::new(0.0, Rgb(0.9, 0.2, 0.2)),

@@ -27,12 +27,13 @@ use lemon_pdf::font::{
 };
 use lemon_pdf::object::TextString;
 use lemon_pdf::pagetree::Page;
-use lemon_pdf::{DocumentContext, Pt, Version};
+use lemon_pdf::conformance::{OutputProfile, V17};
+use lemon_pdf::Pt;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create("testpdf.pdf")?);
 
-    let mut context = DocumentContext::with_writer(&mut file, Version::Pdf1_7)?;
+    let mut context = OutputProfile::<V17>::new().build(&mut file);
 
     let mut page = Page::new();
     page.add_content(&mut context, |page_context| {

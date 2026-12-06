@@ -268,11 +268,9 @@ pub struct DocumentContext<'a> {
     icc_profiles: std::collections::HashMap<String, IndirectReference<Stream<IccProfileDict>>>,
     /// Whether the header is written, which fixes how the file is encoded.
     pub(crate) header_written: bool,
-    /// What the caller asked for (see `with_options`).
-    pub(crate) options: crate::conformance::WriteOptions,
     /// What the options and the document (version, PDF/A part) come to.
     pub(crate) resolved: crate::conformance::Resolved,
-    /// The part of PDF/A that the document is written for (see `with_options`).
+    /// The part of PDF/A that the document is written for (see `DocumentContext::new`).
     pub(crate) pdfa: Option<crate::conformance::PdfAPart>,
     /// The level of PDF/A that the document was created with.
     pub(crate) pdfa_level: Option<crate::conformance::PdfALevel>,
@@ -298,7 +296,7 @@ impl<'a> std::fmt::Debug for DocumentContext<'a> {
 }
 
 impl<'a> DocumentContext<'a> {
-    pub fn with_writer<W: 'a + Write>(writer: W, version: Version) -> Result<Self, Error> {
+    pub(crate) fn from_writer<W: 'a + Write>(writer: W, version: Version) -> Self {
         let mut context = DocumentContext {
             output: OffsetTrackingWriter::new(Box::new(writer)),
             version,
@@ -309,9 +307,12 @@ impl<'a> DocumentContext<'a> {
             dangling_references: Default::default(),
             icc_profiles: Default::default(),
             header_written: false,
-            options: Default::default(),
-            // `Auto`: object streams are a feature of PDF 1.5
-            resolved: crate::conformance::WriteOptions::default().resolve(version, None).expect("`Auto` is never an error"),
+            // what `OutputProfile` makes of the version, unless `new` says otherwise
+            resolved: crate::conformance::Resolved {
+                ascii_only: false,
+                object_streams: crate::conformance::Feature::ObjectStreams.check(version, None).is_ok(),
+                compress_streams: true,
+            },
             pdfa: None,
             pdfa_level: None,
             pending_objects: Vec::new(),
@@ -330,7 +331,7 @@ impl<'a> DocumentContext<'a> {
             page_labels: None,
             output_intents: Vec::new(),
         });
-        Ok(context)
+        context
     }
 
     /// Writes the header before the first object. (It is not written when the document is made,
@@ -512,7 +513,7 @@ impl<'a> DocumentContext<'a> {
     }
 
     /// Sets the metadata of the document from `metadata` (see `set_metadata`). If the document is
-    /// written for a level of PDF/A (`with_options`), the packet identifies the file as that
+    /// written for a level of PDF/A (`DocumentContext::new`), the packet identifies the file as that
     /// level.
     pub fn set_xmp(&mut self, metadata: &crate::xmp::XmpMetadata) -> Result<(), Error> {
         self.set_metadata(&metadata.to_xml(self.pdfa_level))

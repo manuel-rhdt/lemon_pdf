@@ -23,7 +23,8 @@ use lemon_pdf::image::Image;
 use lemon_pdf::pagetree::Page;
 use lemon_pdf::content::{ColorOperand, PageContext};
 use lemon_pdf::resources::XObjectKey;
-use lemon_pdf::{DocumentContext, Matrix, Pt, Version};
+use lemon_pdf::conformance::{OutputProfile, V17};
+use lemon_pdf::{Matrix, Pt};
 
 /// Paints an image into the rectangle with the lower left corner (`x`, `y`): the image is
 /// painted into the unit square.
@@ -57,7 +58,7 @@ fn fading_disc(size: u32) -> Vec<u8> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create("graphics.pdf")?);
-    let mut context = DocumentContext::with_writer(&mut file, Version::Pdf1_7)?;
+    let mut context = OutputProfile::<V17>::new().build(&mut file);
 
     let image = context.write_image(Image::from_rgba8(64, 64, &fading_disc(64))?)?;
 

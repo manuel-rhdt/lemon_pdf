@@ -22,7 +22,7 @@ use std::io::BufWriter;
 use lemon_pdf::mesh::{CoonsMesh, FreeFormMesh, LatticeMesh, Patch, TensorMesh, Vertex};
 use lemon_pdf::pagetree::Page;
 use lemon_pdf::shading::{Point, Rgb};
-use lemon_pdf::{DocumentContext, Version};
+use lemon_pdf::conformance::{OutputProfile, V17};
 
 const RED: Rgb = Rgb(0.9, 0.2, 0.2);
 const YELLOW: Rgb = Rgb(0.95, 0.8, 0.2);
@@ -50,7 +50,7 @@ fn boundary(x: f64, y: f64) -> [Point; 12] {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create("mesh.pdf")?);
-    let mut context = DocumentContext::with_writer(&mut file, Version::Pdf1_7)?;
+    let mut context = OutputProfile::<V17>::new().build(&mut file);
 
     // a strip of three triangles and a fan
     let triangles = FreeFormMesh::new([

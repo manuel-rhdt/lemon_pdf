@@ -29,11 +29,12 @@ tagged-PDF structure trees, XMP metadata and output intents.
 
 ```rust
 use lemon_pdf::pagetree::Page;
-use lemon_pdf::{DocumentContext, Version};
+use lemon_pdf::conformance::{OutputProfile, V17};
+use lemon_pdf::{DocumentContext };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut buffer = Vec::new();
-    let mut context = DocumentContext::with_writer(&mut buffer, Version::Pdf1_7)?;
+    let mut context = OutputProfile::<V17>::new().build(&mut buffer);
     let mut page = Page::new();
     page.add_content(&mut context, |_page| Ok(()))?;
     context.add_page(page)?;
@@ -45,16 +46,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 See `examples/` for text, graphics, shadings and soft masks.
 
-## Output choices
+## Output profiles
 
-How a file is written, without changing what it says, is set with `WriteOptions`
-(`DocumentContext::with_options`, which also takes the PDF/A level) or, when the profile is known at compile time,
-with `OutputProfile<Version, Standard, Encoding>`: object streams, compression of
-streams, and ASCII-only output (every stream in base 85, no binary marker,
-no object or cross-reference streams). An option that the version or the
-standard does not allow is an error when the document is created, and the options
-cannot change afterwards (except the compression); with `OutputProfile` it does
-not compile.
+How a file is written is chosen with an `OutputProfile<Version, Standard, Encoding>`, whose
+types are the version of PDF (`V14`..`V17`), the level of PDF/A (`standard::Pdfa2b`, ...) and
+the encoding (`Binary` or `AsciiOnly`: every stream in base 85, no binary marker, no object or
+cross-reference streams). A combination that cannot be written does not compile: the method
+that forces object streams, for one, is only there for the profiles that allow them. The
+profile's `config()` has no type parameters (`OutputConfig`), and is the only way to make the
+configuration that `DocumentContext::new` takes. A program that learns the level when it runs
+matches on it and makes the profile of each case.
 
 ## Fonts
 
