@@ -14,7 +14,6 @@ use common::recipe::{Disallowed, Recipe};
 use common::setup::{Setup, Std};
 use common::{render, setup_strategy, verapdf};
 use proptest::strategy::{Strategy, ValueTree};
-use proptest::prelude::*;
 use proptest::test_runner::TestRunner;
 
 /// The documents for each level; `VERAPDF_CASES` sets more (or fewer).

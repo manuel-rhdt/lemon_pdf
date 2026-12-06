@@ -1,14 +1,14 @@
 //! A font for the tests, made here: a TrueType font whose glyphs are boxes of different widths
 //! (the shapes do not matter for the checks, the metrics and the structure of the file do), and
-//! the objects that embed it as a CIDFont with `Identity-H`, as a program that has a font file would.
+//! and its embedding with `DocumentContext::embed_cid_font`.
 
 use std::io;
 
-use lemon_pdf::font::descriptor::{FontDescriptor, TrueTypeFontFileDict};
-use lemon_pdf::font::type0::{CIDFont, CIDFontType, CompositeFont, MetricsEntry, Widths};
-use lemon_pdf::font::{Font, FontType, FontUnit, ToUnicodeCMapDict};
-use lemon_pdf::object::{IndirectReference, Name};
-use lemon_pdf::stream::Stream;
+use std::collections::BTreeMap;
+
+use lemon_pdf::font::embed::{CidFontProgram, EmbeddedGlyph, FontMetrics, FontProgram};
+use lemon_pdf::font::Font;
+use lemon_pdf::object::IndirectReference;
 use lemon_pdf::DocumentContext;
 
 /// The characters that the font has glyphs for, after `.notdef`: the glyph of the n-th character is n + 1.
@@ -219,52 +219,27 @@ pub fn font_file() -> Vec<u8> {
 
 /// Embeds the font in the document as a Type 0 font and returns it.
 pub fn embed(context: &mut DocumentContext<'_>) -> io::Result<IndirectReference<Font>> {
-    let program = font_file();
-    let length = program.len();
-    let font_file = context.write_object(Stream::new(TrueTypeFontFileDict { length1: length }, program))?;
-    let unit = |value: i16| FontUnit(f64::from(value));
-    let name = Name::from("TestSans");
-    let mut descriptor = FontDescriptor::new(name.clone());
-    descriptor.font_b_box = [unit(50), unit(0), unit(750), unit(HEIGHT)];
-    descriptor.ascent = unit(ASCENT);
-    descriptor.descent = unit(DESCENT);
-    descriptor.cap_height = unit(HEIGHT);
-    descriptor.stem_v = unit(80);
-    descriptor.font_file2 = Some(font_file);
-    let descriptor = context.write_object(descriptor)?;
-
-    let advances: Vec<FontUnit> = (0..glyph_count()).map(|glyph| FontUnit(f64::from(if glyph == 0 { advance(2) } else { advance(glyph) }))).collect();
-    let widths = context.write_object(Widths(vec![MetricsEntry::Consecutive { start: 0, advances }]))?;
-    let cid_font = context.write_object(CIDFont {
-        subtype: CIDFontType::CIDFontType2,
-        base_font: name.clone(),
-        cid_system_info: Default::default(),
-        font_descriptor: descriptor,
-        dw: None,
-        w: Some(lemon_pdf::object::Object::Indirect(widths)),
-        dw2: None,
-        w2: None,
-        cid_to_gid_map: Some(Name::from("Identity")),
-    })?;
-
-    let mut cmap = String::from(
-        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
-         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
-         /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
-         1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
-    );
-    cmap.push_str(&format!("{} beginbfchar\n", ALPHABET.chars().count()));
+    let mut glyphs = BTreeMap::new();
+    glyphs.insert(0, EmbeddedGlyph { advance: f64::from(advance(2)), text: "\u{FFFD}".to_owned() });
     for character in ALPHABET.chars() {
-        cmap.push_str(&format!("<{:04X}> <{:04X}>\n", glyph(character).unwrap(), character as u32));
+        let glyph = glyph(character).unwrap();
+        glyphs.insert(glyph, EmbeddedGlyph { advance: f64::from(advance(glyph)), text: character.to_string() });
     }
-    cmap.push_str("endbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
-    let to_unicode = context.write_object(Stream::new(ToUnicodeCMapDict {}, cmap.into_bytes()))?;
-
-    context.write_object(Font::Composite(CompositeFont {
-        subtype: FontType::Type0,
-        base_font: name,
-        encoding: Name::from("Identity-H"),
-        descendant_fonts: [cid_font],
-        to_unicode: Some(to_unicode),
-    }))
+    context.embed_cid_font(&CidFontProgram {
+        name: "TestSans".to_owned(),
+        program: FontProgram::TrueType(font_file()),
+        metrics: FontMetrics {
+            family: Some("TestSans".to_owned()),
+            bounding_box: [50.0, 0.0, 750.0, f64::from(HEIGHT)],
+            ascent: f64::from(ASCENT),
+            descent: f64::from(DESCENT),
+            cap_height: f64::from(HEIGHT),
+            x_height: f64::from(HEIGHT),
+            stem_v: 80.0,
+            ..Default::default()
+        },
+        glyphs,
+        // the font has the glyphs that the glyph map lists: PDF/A-1 wants its CIDSet
+        subset: true,
+    })
 }

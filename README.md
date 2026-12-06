@@ -63,10 +63,13 @@ and makes the profile of each case.
 
 ## Fonts
 
-The standard 14 fonts need no embedding. For anything else the crate provides the
-PDF structures (`FontDescriptor`, `CIDFont`, `CompositeFont`, `Widths`,
-`ToUnicodeCMap`, `FontFile2`/`FontFile3` streams, `CIDSet`), while parsing,
-subsetting and measuring the font is left to the caller.
+The standard 14 fonts need no embedding. Any other font is embedded with
+`DocumentContext::embed_cid_font`, which writes a Type 0 font with a CIDFont and `Identity-H`: the
+caller reads, subsets and measures the font, and gives the font program (TrueType, or the CFF table
+of a CID-keyed font), the metrics of the descriptor, and the advance and the text of every CID that
+it shows. The widths, the `ToUnicode` map and, for a subset in PDF/A-1, the `CIDSet` are written
+from that. For other fonts the crate provides the PDF structures (`FontDescriptor`, `CIDFont`,
+`CompositeFont`, `Widths`, `ToUnicodeCMap`, `FontFile2`/`FontFile3` streams, `CIDSet`).
 
 ## PDF/A
 

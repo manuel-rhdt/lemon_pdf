@@ -183,3 +183,18 @@ proptest! {
         }
     }
 }
+
+/// PDF/A-1 wants the `CIDSet` of a font subset; the other levels do not, and neither does a file
+/// that does not claim PDF/A.
+#[test]
+fn only_pdfa_1_has_a_cid_set() {
+    use common::recipe::{Op, Recipe};
+    use common::setup::{Setup, Version};
+    let recipe = Recipe { pages: vec![vec![Op::Text { characters: vec![1, 2, 3], size: 12, x: 10, y: 10, kind: 0 }]], ..Default::default() };
+    for (standard, expected) in [(Std::None, false), (Std::A1b, true), (Std::A1a, true), (Std::A2b, false), (Std::A3u, false)] {
+        let bytes = render(&Setup::new(Version::V17, standard), &recipe, Disallowed::Skip, &mut vec![]).unwrap();
+        let document = lopdf::Document::load_mem(&bytes).unwrap();
+        let has = document.objects.values().any(|object| object.as_dict().is_ok_and(|dict| dict.has(b"CIDSet")));
+        assert_eq!(has, expected, "{standard:?}");
+    }
+}
