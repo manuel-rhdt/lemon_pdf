@@ -478,7 +478,7 @@ pub trait AllowsBinary: Encoding {}
 impl AllowsBinary for Binary {}
 
 /// The settings of a document that decide what it may have, as types, and the features that are
-/// switched on within them. This is the only way to make an [`WriterConfig`], so a document is
+/// switched on within them. This is the only way to make a [`WriterConfig`], so a document is
 /// always written with a configuration that is valid.
 ///
 /// A new profile has no optional feature on ([`recommended`](Self::recommended) has the ones that
