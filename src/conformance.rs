@@ -474,13 +474,14 @@ impl Encoding for AsciiOnly {
 ///
 /// The writer uses what the profile allows: object streams (PDF 1.5 and later, not in PDF/A-1,
 /// not in an ASCII-only file) are used when the types allow them, and the streams are compressed.
-/// What is left to choose is to do with less, and that is always valid:
+/// The preferences ask for less, which is always valid:
 ///
 /// ```
-/// use lemon_pdf::conformance::{standard::Pdfa2b, OutputProfile, V17};
+/// use lemon_pdf::conformance::{standard::Pdfa2b, ObjectStreamPreference, OutputProfile, V17};
 /// let context = OutputProfile::<V17, Pdfa2b>::new().build(Vec::new());
 /// assert!(context.object_streams());
-/// let context = OutputProfile::<V17, Pdfa2b>::new().prefer_object_streams(ObjectStreamPreference::Never).build(Vec::new());
+/// let profile = OutputProfile::<V17, Pdfa2b>::new().prefer_object_streams(ObjectStreamPreference::Never);
+/// let context = profile.build(Vec::new());
 /// assert!(!context.object_streams());
 /// ```
 ///
