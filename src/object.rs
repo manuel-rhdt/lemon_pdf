@@ -449,10 +449,22 @@ fn trimmed_real(buffer: &mut StackString, value: f64) -> &str {
 fn trimmed_real_with(buffer: &mut StackString, value: f64, decimals: usize) -> &str {
     use std::fmt::Write as _;
     write!(buffer, "{:.*}", decimals, sanitize_real(value)).expect("a real number has fewer than 64 characters");
-    let trimmed = buffer.as_str().trim_end_matches('0').trim_end_matches('.');
+    let text = buffer.as_str();
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    let length = trimmed.len();
     match trimmed {
         "" | "-" | "-0" => "0",
-        other => other,
+        _ => {
+            // a token without a point is an integer, which PDF/A limits to 2147483647 (ISO 19005-1,
+            // 6.1.12): a real of that size keeps a point (the text has "." and zeros after it)
+            let digits = trimmed.trim_start_matches('-');
+            let too_big_for_an_integer = digits.len() > 10 || (digits.len() == 10 && digits > "2147483647");
+            if decimals > 0 && too_big_for_an_integer && !trimmed.contains('.') {
+                &text[..length + 2]
+            } else {
+                &text[..length]
+            }
+        }
     }
 }
 
@@ -691,7 +703,11 @@ mod test {
         assert_eq!(written(&0.0f64), "0");
         assert_eq!(written(&-0.0f64), "0");
         assert_eq!(written(&-0.001f64), "0");
-        assert_eq!(written(&1e10f64), "10000000000");
+        assert_eq!(written(&2147483647.0f64), "2147483647");
+        // beyond what an integer may be (ISO 19005-1, 6.1.12) a real keeps its point
+        assert_eq!(written(&2147483648.0f64), "2147483648.0");
+        assert_eq!(written(&-1e10f64), "-10000000000.0");
+        assert_eq!(written(&1e10f64), "10000000000.0");
     }
 
     /// The way reals were written before they were formatted on the stack.
@@ -699,6 +715,8 @@ mod test {
         let formatted = format!("{:.2}", sanitize_real(value));
         match formatted.trim_end_matches('0').trim_end_matches('.') {
             "" | "-" | "-0" => "0".to_owned(),
+            // a whole number that is too big for an integer keeps its point
+            other if !other.contains('.') && other.trim_start_matches('-').parse::<u64>().map_or(true, |digits| digits > 2147483647) => format!("{other}.0"),
             other => other.to_owned(),
         }
     }
@@ -731,8 +749,9 @@ mod test {
 
     #[test]
     fn infinite_and_huge_reals_are_clamped() {
-        let max = format!("{:.0}", MAX_REAL);
-        assert_eq!(max, "340282346638528859811704183484516925440");
+        let digits = format!("{:.0}", MAX_REAL);
+        assert_eq!(digits, "340282346638528859811704183484516925440");
+        let max = format!("{digits}.0");
         assert_eq!(written(&f64::INFINITY), max);
         assert_eq!(written(&f64::NEG_INFINITY), format!("-{}", max));
         assert_eq!(written(&f32::INFINITY), max);

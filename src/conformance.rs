@@ -214,6 +214,7 @@ impl Feature {
             (Feature::ObjectStreams | Feature::XrefStreams, PdfAPart::Part1) => {
                 Some("ISO 19005-1, 6.1.4 forbids object streams and cross-reference streams")
             }
+            (Feature::SixteenBitImages, PdfAPart::Part1) => Some("ISO 19005-1, 6.2.4 only allows 1, 2, 4 or 8 bits per component"),
             (Feature::IccProfileV4, PdfAPart::Part1) => Some("ISO 19005-1 only allows ICC profiles of version 2"),
             // ISO 19005-1, 6.3.4, and the same in the later parts
             (Feature::UnembeddedFont, _) => Some("all fonts have to be embedded (ISO 19005, 6.3.4 / 6.2.11.4.1)"),
@@ -515,6 +516,13 @@ impl Encoding for AsciiOnly {
     const ASCII: bool = true;
 }
 
+/// The standards that a file of the encoding `E` can conform to. PDF/A wants the binary comment
+/// after the header (ISO 19005-1, 6.1.2; the later parts say the same), which a file with only
+/// ASCII bytes cannot have, so `AsciiOnly` is only for a profile without a standard.
+pub trait AllowsEncoding<E: Encoding>: Standard {}
+impl<S: Standard> AllowsEncoding<Binary> for S {}
+impl AllowsEncoding<AsciiOnly> for NoStandard {}
+
 /// The encodings that may have binary data, like object streams.
 pub trait AllowsBinary: Encoding {}
 impl AllowsBinary for Binary {}
@@ -547,9 +555,15 @@ impl AllowsBinary for Binary {}
 /// ```
 ///
 /// ```compile_fail
-/// use lemon_pdf::conformance::{standard::Pdfa2b, AsciiOnly, OutputProfile, V17};
+/// use lemon_pdf::conformance::{AsciiOnly, OutputProfile, V17};
 /// // object streams are binary
-/// let _ = OutputProfile::<V17, Pdfa2b, AsciiOnly>::new().enable_object_streams();
+/// let _ = OutputProfile::<V17, lemon_pdf::conformance::NoStandard, AsciiOnly>::new().enable_object_streams();
+/// ```
+///
+/// ```compile_fail
+/// use lemon_pdf::conformance::{standard::Pdfa2b, AsciiOnly, OutputProfile, V17};
+/// // PDF/A wants the binary comment after the header
+/// let _ = OutputProfile::<V17, Pdfa2b, AsciiOnly>::new();
 /// ```
 ///
 /// ```compile_fail
@@ -571,13 +585,13 @@ pub struct OutputProfile<V: PdfVersion, S: Standard = NoStandard, E: Encoding = 
     profile: std::marker::PhantomData<(V, S, E)>,
 }
 
-impl<V: PdfVersion, S: Standard, E: Encoding> Default for OutputProfile<V, S, E> {
+impl<V: PdfVersion, S: Standard + AllowsEncoding<E>, E: Encoding> Default for OutputProfile<V, S, E> {
     fn default() -> Self {
         OutputProfile { object_streams: false, xref_streams: false, compression: None, profile: std::marker::PhantomData }
     }
 }
 
-impl<V: PdfVersion, S: Standard, E: Encoding> OutputProfile<V, S, E> {
+impl<V: PdfVersion, S: Standard + AllowsEncoding<E>, E: Encoding> OutputProfile<V, S, E> {
     pub fn new() -> Self {
         Self::default()
     }
@@ -598,7 +612,9 @@ impl<V: PdfVersion, S: Standard, E: Encoding> OutputProfile<V, S, E> {
             profile: std::marker::PhantomData,
         }
     }
+}
 
+impl<V: PdfVersion, S: Standard, E: Encoding> OutputProfile<V, S, E> {
     /// Compresses the streams with Flate at its default level (every version, standard and
     /// encoding allows it; in an ASCII-only file the compressed data is written in base 85). Data
     /// that is given already encoded (the data of a JPEG or a PNG file) is copied as it is.
@@ -682,10 +698,11 @@ mod tests {
         v16.require(Feature::SixteenBitImages).unwrap();
         v16.require(Feature::IccProfileV4).unwrap();
         context::<V17, NoStandard>().set_viewer_preferences(duplex).unwrap();
-        // PDF/A-1 does not allow an ICC profile of version 4, 16-bit images are not forbidden by it
+        // PDF/A-1 does not allow an ICC profile of version 4 or 16-bit images
         let pdfa1 = context::<V17, Pdfa1b>();
         assert!(matches!(error(pdfa1.require(Feature::IccProfileV4)), ConformanceError::PdfA { .. }));
-        pdfa1.require(Feature::SixteenBitImages).unwrap();
+        assert!(matches!(error(pdfa1.require(Feature::SixteenBitImages)), ConformanceError::PdfA { .. }));
+        context::<V17, Pdfa2b>().require(Feature::SixteenBitImages).unwrap();
         context::<V17, Pdfa2b>().require(Feature::IccProfileV4).unwrap();
     }
 
@@ -764,16 +781,16 @@ mod tests {
     /// `recommended` enables object streams exactly where the method that enables them exists.
     #[test]
     fn the_recommended_profile_is_what_the_types_allow() {
-        fn recommended<V: PdfVersion, S: Standard, E: Encoding>() -> WriterConfig {
+        fn recommended<V: PdfVersion, S: Standard + AllowsEncoding<E>, E: Encoding>() -> WriterConfig {
             let config = OutputProfile::<V, S, E>::recommended().config();
             assert!(config.compression().is_some());
             config
         }
-        fn supported<V: AtLeast15, S: AllowsObjectStreams, E: AllowsBinary>() {
+        fn supported<V: AtLeast15, S: AllowsObjectStreams + AllowsEncoding<E>, E: AllowsBinary>() {
             let enabled = OutputProfile::<V, S, E>::new().enable_object_streams().enable_compression().config();
             assert_eq!(recommended::<V, S, E>(), enabled);
         }
-        fn unsupported<V: PdfVersion, S: Standard, E: Encoding>() {
+        fn unsupported<V: PdfVersion, S: Standard + AllowsEncoding<E>, E: Encoding>() {
             assert!(!recommended::<V, S, E>().object_streams());
         }
         supported::<V15, NoStandard, Binary>();
@@ -783,7 +800,6 @@ mod tests {
         unsupported::<V17, Pdfa1b, Binary>();
         unsupported::<V17, Pdfa1a, Binary>();
         unsupported::<V17, NoStandard, AsciiOnly>();
-        unsupported::<V17, Pdfa2b, AsciiOnly>();
     }
 
     #[test]

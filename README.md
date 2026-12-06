@@ -50,7 +50,7 @@ See `examples/` for text, graphics, shadings and soft masks.
 
 How a file is written is chosen with an `OutputProfile<Version, Standard, Encoding>`, whose
 types are the version of PDF (`V14`..`V17`), the level of PDF/A (`standard::Pdfa2b`, ...) and
-the encoding (`Binary` or `AsciiOnly`: every stream in base 85, no binary marker, no object or
+the encoding (`Binary` or `AsciiOnly`, which has no PDF/A level: every stream in base 85, no binary marker, no object or
 cross-reference streams). A new profile has no optional feature on, and `recommended()` has the
 ones that its types allow (compressed streams, object streams). Features are switched on
 with methods (`enable_compression`, `enable_compression_with(FlateLevel)`,
@@ -76,6 +76,14 @@ streams for PDF/A-1) but does **not** check that a document conforms:
 conformance depends on what the caller writes (embedded fonts, no transparency
 in PDF/A-1, colour spaces, ...). Validate the output with
 [veraPDF](https://verapdf.org).
+
+What the writer does check is tested with random documents (`tests/properties.rs`, with
+[proptest](https://docs.rs/proptest)): what a profile forbids is refused and nothing else, and
+what is written loads again with the structure that the profile enables. `tests/verapdf.rs` writes
+random documents for every level of PDF/A without tags (`1b`, `2b`, `2u`, `3b`, `3u`) and validates them with veraPDF; it is
+skipped unless `VERAPDF_LIB` is the directory with the jars, which `tools/fetch_verapdf.sh DIR`
+downloads to `DIR/lib`. The documents have no text (embedding a font is left to the caller), and the levels
+`1a`, `2a` and `3a`, which need a structure tree, are not covered.
 
 ## Licence
 

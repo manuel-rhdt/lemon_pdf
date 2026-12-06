@@ -1,0 +1,27 @@
+name: Rust
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - name: Install stable toolchain
+      uses: dtolnay/rust-toolchain@stable
+    - name: Cache cargo
+      uses: Swatinem/rust-cache@v2
+    - name: Install veraPDF
+      run: tools/fetch_verapdf.sh "$RUNNER_TEMP/verapdf"
+    - name: Run tests
+      run: cargo test --workspace --quiet
+      env:
+        # tests/verapdf.rs validates random documents for every level of PDF/A with veraPDF
+        VERAPDF_LIB: ${{ runner.temp }}/verapdf/lib
