@@ -18,6 +18,7 @@ use lemon_pdf_derive::{PdfDictionary, PdfFormat};
 
 pub mod builtin;
 pub mod descriptor;
+pub mod embed;
 pub mod encoding;
 pub mod type0;
 

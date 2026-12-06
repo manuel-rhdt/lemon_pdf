@@ -170,7 +170,7 @@ fn an_ascii_only_file_has_only_ascii_bytes() {
     use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
 
     for compressed in [true, false] {
-        let profile = OutputProfile::<V17, Pdfa2b, AsciiOnly>::new();
+        let profile = OutputProfile::<V17, NoStandard, AsciiOnly>::new();
         let profile = if compressed { profile.enable_compression() } else { profile };
         let mut buffer = Vec::new();
         {

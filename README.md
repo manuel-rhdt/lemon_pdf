@@ -50,7 +50,7 @@ See `examples/` for text, graphics, shadings and soft masks.
 
 How a file is written is chosen with an `OutputProfile<Version, Standard, Encoding>`, whose
 types are the version of PDF (`V14`..`V17`), the level of PDF/A (`standard::Pdfa2b`, ...) and
-the encoding (`Binary` or `AsciiOnly`: every stream in base 85, no binary marker, no object or
+the encoding (`Binary` or `AsciiOnly`, which has no PDF/A level: every stream in base 85, no binary marker, no object or
 cross-reference streams). A new profile has no optional feature on, and `recommended()` has the
 ones that its types allow (compressed streams, object streams). Features are switched on
 with methods (`enable_compression`, `enable_compression_with(FlateLevel)`,
@@ -63,10 +63,13 @@ and makes the profile of each case.
 
 ## Fonts
 
-The standard 14 fonts need no embedding. For anything else the crate provides the
-PDF structures (`FontDescriptor`, `CIDFont`, `CompositeFont`, `Widths`,
-`ToUnicodeCMap`, `FontFile2`/`FontFile3` streams, `CIDSet`), while parsing,
-subsetting and measuring the font is left to the caller.
+The standard 14 fonts need no embedding. Any other font is embedded with
+`DocumentContext::embed_cid_font`, which writes a Type 0 font with a CIDFont and `Identity-H`: the
+caller reads, subsets and measures the font, and gives the font program (TrueType, or the CFF table
+of a CID-keyed font), the metrics of the descriptor, and the advance and the text of every CID that
+it shows. The widths, the `ToUnicode` map and, for a subset in PDF/A-1, the `CIDSet` are written
+from that. For other fonts the crate provides the PDF structures (`FontDescriptor`, `CIDFont`,
+`CompositeFont`, `Widths`, `ToUnicodeCMap`, `FontFile2`/`FontFile3` streams, `CIDSet`).
 
 ## PDF/A
 
@@ -76,6 +79,18 @@ streams for PDF/A-1) but does **not** check that a document conforms:
 conformance depends on what the caller writes (embedded fonts, no transparency
 in PDF/A-1, colour spaces, ...). Validate the output with
 [veraPDF](https://verapdf.org).
+
+What the writer does check is tested with random documents (`tests/properties.rs`, with
+[proptest](https://docs.rs/proptest)): what a profile forbids is refused and nothing else, what
+is written loads again with the structure that the profile enables, and the structure tree
+agrees with the marked content of the pages. `tests/verapdf.rs` writes random documents for every
+level of PDF/A (`1a` to `3u`) and for PDF/UA-1, and validates them with veraPDF; it is skipped unless `VERAPDF_LIB` is
+the directory with the jars, which `tools/fetch_verapdf.sh DIR` downloads to `DIR/lib`. The documents have
+paths, images, transparency (where allowed), links, text in a font that the tests make
+(`tests/common/font.rs`: a TrueType font with boxes for glyphs, embedded as a CIDFont with a `ToUnicode` map), outlines, page labels, viewer
+preferences, XMP metadata, and a structure tree for the levels A and the documents that claim PDF/UA. veraPDF
+checks what a program can check: it does not notice, for example, that an element of the structure tree
+does not have the marked content that its parent tree says (the property test does).
 
 ## Licence
 
