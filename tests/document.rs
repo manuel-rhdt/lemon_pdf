@@ -56,15 +56,11 @@ const MODES: [bool; 2] = [true, false];
 fn build(object_streams: bool, fill: impl FnOnce(&mut DocumentContext<'_>)) -> Vec<u8> {
     let mut output = Vec::new();
     {
-        let mut context = DocumentContext::with_writer(&mut output, Version::Pdf1_7).unwrap();
-        context
-            .set_options(
-                WriteOptions::default()
-                    .with_object_streams(if object_streams { Choice::On } else { Choice::Off })
-                    // the tests read the streams unless they ask for compression
-                    .with_compression(Choice::Off),
-            )
-            .unwrap();
+        let options = WriteOptions::default()
+            .with_object_streams(if object_streams { Choice::On } else { Choice::Off })
+            // the tests read the streams unless they ask for compression
+            .with_compression(Choice::Off);
+        let mut context = DocumentContext::with_options(&mut output, Version::Pdf1_7, options, None).unwrap();
         fill(&mut context);
         context.finish().unwrap();
     }
@@ -91,8 +87,7 @@ fn build_and_load(
 
 /// Compresses the streams that are written from now on (or not).
 fn compress(context: &mut DocumentContext<'_>, compress: bool) {
-    let options = context.options().with_compression(if compress { Choice::On } else { Choice::Off });
-    context.set_options(options).unwrap();
+    context.set_compression(if compress { Choice::On } else { Choice::Off });
 }
 
 fn add_text_page(context: &mut DocumentContext<'_>, text: &str) {

@@ -1,4 +1,4 @@
-use lemon_pdf::conformance::{Choice, ConformanceError, Feature, PdfAPart, WriteOptions};
+use lemon_pdf::conformance::{Choice, ConformanceError, Feature, PdfALevel, PdfAPart, WriteOptions};
 use lemon_pdf::font::builtin::BuiltInFont;
 use lemon_pdf::graphics_state::{BlendMode, ExtGState};
 use lemon_pdf::pagetree::Page;
@@ -8,12 +8,16 @@ fn conformance_error(error: std::io::Error) -> ConformanceError {
     error.get_ref().and_then(|inner| inner.downcast_ref::<ConformanceError>()).cloned().expect("a conformance error")
 }
 
-fn document(part: Option<PdfAPart>) -> DocumentContext<'static> {
-    let mut context = DocumentContext::with_writer(Vec::new(), Version::Pdf1_7).unwrap();
-    if let Some(part) = part {
-        context.set_pdfa(part).unwrap();
+fn level_of(part: PdfAPart) -> PdfALevel {
+    match part {
+        PdfAPart::Part1 => PdfALevel::Pdfa1b,
+        PdfAPart::Part2 => PdfALevel::Pdfa2b,
+        PdfAPart::Part3 => PdfALevel::Pdfa3b,
     }
-    context
+}
+
+fn document(part: Option<PdfAPart>) -> DocumentContext<'static> {
+    DocumentContext::with_options(Vec::new(), Version::Pdf1_7, WriteOptions::default(), part.map(level_of)).unwrap()
 }
 
 #[test]
@@ -65,8 +69,8 @@ fn builtin_fonts_are_errors_in_every_pdfa_part() {
 fn pdfa1_files_have_no_object_streams() {
     let mut buffer = Vec::new();
     {
-        let mut context = DocumentContext::with_writer(&mut buffer, Version::Pdf1_7).unwrap();
-        context.set_pdfa(PdfAPart::Part1).unwrap();
+        let mut context =
+            DocumentContext::with_options(&mut buffer, Version::Pdf1_7, WriteOptions::default(), Some(PdfALevel::Pdfa1b)).unwrap();
         let mut page = Page::new();
         page.add_content(&mut context, |_| Ok(())).unwrap();
         context.add_page(page).unwrap();
@@ -79,9 +83,10 @@ fn pdfa1_files_have_no_object_streams() {
 
 #[test]
 fn object_streams_cannot_be_forced_on_in_pdfa1() {
-    let mut context = document(Some(PdfAPart::Part1));
-    let error = context.set_options(WriteOptions::default().with_object_streams(Choice::On)).unwrap_err();
+    let options = WriteOptions::default().with_object_streams(Choice::On);
+    let error = DocumentContext::with_options(Vec::new(), Version::Pdf1_7, options, Some(PdfALevel::Pdfa1b)).err().unwrap();
     assert!(matches!(conformance_error(error), ConformanceError::PdfA { feature: Feature::ObjectStreams, .. }));
+    let context = document(Some(PdfAPart::Part1));
     assert!(!context.object_streams());
     assert!(!context.allows(Feature::ObjectStreams));
     assert!(!context.allows(Feature::Transparency));
@@ -104,8 +109,10 @@ fn compression_is_the_default_and_a_choice() {
     use lemon_pdf::stream::StreamFilter;
     assert_eq!(document(None).stream_filter(), Some(StreamFilter::Deflate));
     let mut context = document(None);
-    context.set_options(WriteOptions::default().with_compression(Choice::Off)).unwrap();
+    context.set_compression(Choice::Off);
     assert_eq!(context.stream_filter(), None);
+    context.set_compression(Choice::Auto);
+    assert_eq!(context.stream_filter(), Some(StreamFilter::Deflate));
 
     let write = |without: bool| {
         let mut buffer = Vec::new();
@@ -238,26 +245,12 @@ fn ascii_only_content_can_be_decoded_again() {
 
 #[test]
 fn ascii_only_conflicts_with_forced_object_streams() {
-    let mut context = document(None);
-    let error = context
-        .set_options(WriteOptions::default().with_ascii_only(Choice::On).with_object_streams(Choice::On))
-        .unwrap_err();
+    let both = WriteOptions::default().with_ascii_only(Choice::On).with_object_streams(Choice::On);
+    let error = DocumentContext::with_options(Vec::new(), Version::Pdf1_7, both, None).err().unwrap();
     assert!(matches!(conformance_error(error), ConformanceError::Conflict { feature: Feature::ObjectStreams, .. }));
-    context.set_options(WriteOptions::default().with_ascii_only(Choice::On)).unwrap();
+    let context =
+        DocumentContext::with_options(Vec::new(), Version::Pdf1_7, WriteOptions::default().with_ascii_only(Choice::On), None).unwrap();
     assert!(context.ascii_only() && !context.object_streams());
-}
-
-#[test]
-fn ascii_only_cannot_be_switched_after_the_file_has_begun() {
-    let mut context = document(None);
-    // nothing is written yet: the options can still change
-    context.set_options(WriteOptions::default().with_ascii_only(Choice::On)).unwrap();
-    context.set_options(WriteOptions::default()).unwrap();
-    // the first object makes the header
-    context.write_image(lemon_pdf::image::Image::from_rgb8(1, 1, vec![0; 3]).unwrap()).unwrap();
-    assert!(context.set_options(WriteOptions::default().with_ascii_only(Choice::On)).is_err());
-    // what does not change the encoding is still fine
-    context.set_options(WriteOptions::default().with_compression(Choice::Off)).unwrap();
 }
 
 #[test]
@@ -268,11 +261,9 @@ fn the_metadata_says_the_level_that_the_document_is_written_for() {
     let write = |level: Option<PdfALevel>| {
         let mut output = Vec::new();
         {
-            let mut context = DocumentContext::with_writer(&mut output, Version::Pdf1_7).unwrap();
-            if let Some(level) = level {
-                context.set_pdfa_level(level).unwrap();
-                assert_eq!(context.pdfa_level(), Some(level));
-            }
+            let mut context =
+                DocumentContext::with_options(&mut output, Version::Pdf1_7, WriteOptions::default(), level).unwrap();
+            assert_eq!(context.pdfa_level(), level);
             context.set_xmp(&XmpMetadata { title: Some("T".into()), ..Default::default() }).unwrap();
             context.finish().unwrap();
         }
@@ -281,10 +272,4 @@ fn the_metadata_says_the_level_that_the_document_is_written_for() {
     let pdf = write(Some("2u".parse().unwrap()));
     assert!(pdf.contains("<pdfaid:part>2</pdfaid:part>") && pdf.contains("<pdfaid:conformance>U</pdfaid:conformance>"));
     assert!(!write(None).contains("pdfaid"));
-
-    // a part that is set later replaces a level of another part
-    let mut context = DocumentContext::with_writer(Vec::new(), Version::Pdf1_7).unwrap();
-    context.set_pdfa_level("2b".parse().unwrap()).unwrap();
-    context.set_pdfa(PdfAPart::Part3).unwrap();
-    assert_eq!(context.pdfa_level(), None);
 }

@@ -349,32 +349,56 @@ impl WriteOptions {
 }
 
 impl<'a> DocumentContext<'a> {
-    /// Declares that the document is written for `part` of PDF/A: from now on the features that
-    /// the part does not allow are errors, and the choices that are `Auto` are made as the part
-    /// allows (object streams are off for part 1).
+    /// A document written to `writer` with `options`, for the level `pdfa` of PDF/A if there is
+    /// one: the features that the level does not allow are errors, and the choices that are `Auto`
+    /// are made as the level allows (object streams are off for part 1).
     ///
-    /// Fails, and changes nothing, if an option has been set to a value that the part does not
-    /// allow. This does not write anything (the XMP metadata and the output intent are the
-    /// caller's: see `set_metadata` and `add_output_intent`) and does not check what is already
-    /// written.
-    pub fn set_pdfa(&mut self, part: PdfAPart) -> std::io::Result<()> {
+    /// Fails if an option has been set to a value that the version or the level does not allow.
+    /// The options and the level are fixed from here on, so no file is written with other ones
+    /// than the ones that were checked. This does not write anything (the XMP metadata and the
+    /// output intent are the caller's: see `set_xmp` and `add_output_intent`).
+    pub fn with_options<W: 'a + std::io::Write>(
+        writer: W,
+        version: Version,
+        options: WriteOptions,
+        pdfa: Option<PdfALevel>,
+    ) -> std::io::Result<Self> {
+        let part = pdfa.map(PdfALevel::part);
+        let resolved = options.resolve(version, part)?;
+        let mut context = Self::with_writer(writer, version)?;
+        context.resolved = resolved;
+        context.options = options;
+        context.pdfa = part;
+        context.pdfa_level = pdfa;
+        Ok(context)
+    }
+
+    /// Whether the streams that are written from now on are compressed (`Auto` is as the
+    /// document's options say). Compression is the one option that may change while the
+    /// document is written: it is allowed by every version and standard.
+    pub fn set_compression(&mut self, choice: Choice) {
+        self.options.compress_streams = choice;
+        self.resolved.compress_streams = choice != Choice::Off;
+    }
+
+    #[cfg(test)]
+    fn set_pdfa(&mut self, part: PdfAPart) -> std::io::Result<()> {
         let resolved = self.options.resolve(self.version, Some(part))?;
-        self.check_encoding_unchanged(&resolved)?;
         self.pdfa = Some(part);
         self.pdfa_level = self.pdfa_level.filter(|level| level.part() == part);
         self.resolved = resolved;
         Ok(())
     }
 
-    /// Like [`set_pdfa`](Self::set_pdfa) for the level `level`, which is also what `set_xmp` says
-    /// in the metadata, so that the file claims what the writer has kept to.
-    pub fn set_pdfa_level(&mut self, level: PdfALevel) -> std::io::Result<()> {
-        self.set_pdfa(level.part())?;
-        self.pdfa_level = Some(level);
+    #[cfg(test)]
+    fn set_options(&mut self, options: WriteOptions) -> std::io::Result<()> {
+        let resolved = options.resolve(self.version, self.pdfa)?;
+        self.resolved = resolved;
+        self.options = options;
         Ok(())
     }
 
-    /// The level of PDF/A that the document is written for, if `set_pdfa_level` was called.
+    /// The level of PDF/A that the document is written for, if it was given one.
     pub fn pdfa_level(&self) -> Option<PdfALevel> {
         self.pdfa_level
     }
@@ -384,31 +408,9 @@ impl<'a> DocumentContext<'a> {
         self.pdfa
     }
 
-    /// Sets the options. Fails, and changes nothing, if they ask for something that the version
-    /// or the PDF/A part of the document does not allow.
-    pub fn set_options(&mut self, options: WriteOptions) -> std::io::Result<()> {
-        let resolved = options.resolve(self.version, self.pdfa)?;
-        self.check_encoding_unchanged(&resolved)?;
-        self.resolved = resolved;
-        self.options = options;
-        Ok(())
-    }
-
     /// Whether the file has only ASCII bytes.
     pub fn ascii_only(&self) -> bool {
         self.resolved.ascii_only
-    }
-
-    /// Whether a file that has begun can be written with `resolved`: ASCII-only output cannot be
-    /// switched on or off once there is a header.
-    fn check_encoding_unchanged(&self, resolved: &Resolved) -> std::io::Result<()> {
-        if self.header_written && resolved.ascii_only != self.resolved.ascii_only {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "ASCII-only output cannot be changed after the first object is written",
-            ));
-        }
-        Ok(())
     }
 
     /// The options as they were set.
@@ -615,17 +617,19 @@ impl<V: PdfVersion, S: Standard, E: Encoding> OutputProfile<V, S, E> {
 
     /// Writes the document to `writer`.
     pub fn build<'a, W: std::io::Write + 'a>(self, writer: W) -> std::io::Result<DocumentContext<'a>> {
-        let mut context = DocumentContext::with_writer(writer, V::VERSION)?;
-        if let Some(part) = S::PDFA {
-            context.set_pdfa(part)?;
-        }
         let mut options = self.options;
         if E::ASCII {
             options.ascii_only = Choice::On;
         }
         // the options of a profile are allowed by its types, so this does not fail
-        context.set_options(options)?;
-        Ok(context)
+        // the profile does not say more than the part, so the file is of its level B (the rules
+        // of the writer are those of the part; for the level A or U use `with_options`)
+        let level = S::PDFA.map(|part| match part {
+            PdfAPart::Part1 => PdfALevel::Pdfa1b,
+            PdfAPart::Part2 => PdfALevel::Pdfa2b,
+            PdfAPart::Part3 => PdfALevel::Pdfa3b,
+        });
+        DocumentContext::with_options(writer, V::VERSION, options, level)
     }
 }
 

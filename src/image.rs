@@ -58,8 +58,6 @@ impl ColorSpace {
 pub enum ImageError {
     /// The width or the height is zero.
     Empty,
-    /// The bits per component are not 1, 2, 4, 8 or 16.
-    InvalidBitsPerComponent(u32),
     /// The pixel data (or the alpha channel) does not have the length the dimensions require.
     DataLength { expected: usize, actual: usize },
     /// The data is not a JPEG file, or it is truncated.
@@ -78,9 +76,6 @@ impl fmt::Display for ImageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ImageError::Empty => write!(f, "the image has no pixels"),
-            ImageError::InvalidBitsPerComponent(bits) => {
-                write!(f, "{} bits per component are not supported", bits)
-            }
             ImageError::DataLength { expected, actual } => write!(
                 f,
                 "the image data has {} bytes, expected {}",
@@ -105,6 +100,22 @@ enum ImageData {
     /// The concatenated `IDAT` chunks of a PNG file: a zlib stream of filtered rows, written
     /// unchanged with the `FlateDecode` filter and a PNG predictor.
     Png(Vec<u8>),
+}
+
+/// The bits of a sample of an image: PDF has these five (ISO 32000-1, 8.9.5.1).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum BitDepth {
+    One = 1,
+    Two = 2,
+    Four = 4,
+    Eight = 8,
+    Sixteen = 16,
+}
+
+impl BitDepth {
+    pub const fn bits(self) -> u32 {
+        self as u32
+    }
 }
 
 /// An image that can be embedded into a document with `DocumentContext::write_image`.
@@ -172,14 +183,12 @@ impl Image {
         width: u32,
         height: u32,
         color_space: ColorSpace,
-        bits_per_component: u32,
+        bit_depth: BitDepth,
         samples: Vec<u8>,
     ) -> std::result::Result<Self, ImageError> {
+        let bits_per_component = bit_depth.bits();
         if width == 0 || height == 0 {
             return Err(ImageError::Empty);
-        }
-        if ![1, 2, 4, 8, 16].contains(&bits_per_component) {
-            return Err(ImageError::InvalidBitsPerComponent(bits_per_component));
         }
         let expected = data_length(width, height, color_space.components(), bits_per_component);
         check_length(expected, samples.len())?;
@@ -204,7 +213,7 @@ impl Image {
         height: u32,
         pixels: Vec<u8>,
     ) -> std::result::Result<Self, ImageError> {
-        Image::new(width, height, ColorSpace::DeviceRGB, 8, pixels)
+        Image::new(width, height, ColorSpace::DeviceRGB, BitDepth::Eight, pixels)
     }
 
     /// Creates an image from 8 bit RGBA pixels (not premultiplied).
@@ -224,7 +233,7 @@ impl Image {
         height: u32,
         pixels: Vec<u8>,
     ) -> std::result::Result<Self, ImageError> {
-        Image::new(width, height, ColorSpace::DeviceGray, 8, pixels)
+        Image::new(width, height, ColorSpace::DeviceGray, BitDepth::Eight, pixels)
     }
 
     /// Creates an image from 8 bit gray and alpha pixels (not premultiplied).
@@ -253,7 +262,7 @@ impl Image {
             color.extend_from_slice(&pixel[..channels - 1]);
             alpha.push(pixel[channels - 1]);
         }
-        let image = Image::new(width, height, color_space, 8, color)?;
+        let image = Image::new(width, height, color_space, BitDepth::Eight, color)?;
         if alpha.iter().all(|&a| a == 255) {
             Ok(image)
         } else {
@@ -1068,12 +1077,8 @@ mod tests {
             })
         );
         // rows of 1 bit images are padded to whole bytes
-        assert!(Image::new(9, 3, ColorSpace::DeviceGray, 1, vec![0; 6]).is_ok());
-        assert!(Image::new(2, 1, ColorSpace::DeviceCMYK, 16, vec![0; 16]).is_ok());
-        assert_eq!(
-            Image::new(1, 1, ColorSpace::DeviceGray, 3, vec![0]),
-            Err(ImageError::InvalidBitsPerComponent(3))
-        );
+        assert!(Image::new(9, 3, ColorSpace::DeviceGray, BitDepth::One, vec![0; 6]).is_ok());
+        assert!(Image::new(2, 1, ColorSpace::DeviceCMYK, BitDepth::Sixteen, vec![0; 16]).is_ok());
         assert_eq!(Image::from_gray8(0, 5, vec![]), Err(ImageError::Empty));
         assert!(Image::from_gray8(1, 2, vec![0; 2])
             .unwrap()
