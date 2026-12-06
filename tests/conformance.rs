@@ -102,7 +102,7 @@ fn pdf_1_4_files_are_written_without_object_streams() {
 fn compression_is_a_feature_of_the_profile() {
     use lemon_pdf::stream::StreamFilter;
     assert_eq!(document(None).stream_filter(), None);
-    assert_eq!(OutputProfile::<V17>::new().enable_compression().build(Vec::new()).stream_filter(), Some(StreamFilter::Deflate));
+    assert_eq!(OutputProfile::<V17>::new().enable_compression().build(Vec::new()).stream_filter(), Some(StreamFilter::Deflate(lemon_pdf::stream::FlateLevel::Default)));
 
     let write = |compressed: bool| {
         let mut buffer = Vec::new();

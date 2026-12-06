@@ -401,6 +401,50 @@ fn empty_document_is_valid() {
 }
 
 #[test]
+fn a_cross_reference_stream_without_object_streams_loads() {
+    let mut output = Vec::new();
+    {
+        let mut context = OutputProfile::<V17>::new().enable_xref_streams().build(&mut output);
+        assert!(context.xref_streams() && !context.object_streams());
+        add_text_page(&mut context, "Hello World!");
+        context.finish().unwrap();
+    }
+    check_xref(&output);
+    let text = String::from_utf8_lossy(&output);
+    assert!(text.contains("/Type /XRef") && !text.contains("/ObjStm"), "{text}");
+    let document = Document::load_mem(&output).unwrap();
+    assert!(document.extract_text(&[1]).unwrap().contains("Hello World!"));
+}
+
+#[test]
+fn the_flate_level_changes_the_size_not_the_content() {
+    use lemon_pdf::stream::FlateLevel;
+    let write = |level: FlateLevel| {
+        let mut output = Vec::new();
+        {
+            let mut context = OutputProfile::<V17>::new().enable_compression_with(level).build(&mut output);
+            let mut page = Page::new();
+            page.add_content(&mut context, |page| {
+                for i in 0..2000 {
+                    page.content.rect(Pt(f64::from(i % 97)), Pt(f64::from(i % 31)), Pt(3.0), Pt(f64::from(i % 7)))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            context.add_page(page).unwrap();
+            context.finish().unwrap();
+        }
+        output
+    };
+    let (fast, default, best) = (write(FlateLevel::Fast), write(FlateLevel::Default), write(FlateLevel::Best));
+    assert!(best.len() <= default.len() && default.len() <= fast.len(), "{} {} {}", fast.len(), default.len(), best.len());
+    assert!(best.len() < fast.len());
+    for pdf in [&fast, &default, &best] {
+        Document::load_mem(pdf).unwrap();
+    }
+}
+
+#[test]
 fn text_page_round_trips() {
     for &mode in &MODES {
         for &filter in &[false, true] {

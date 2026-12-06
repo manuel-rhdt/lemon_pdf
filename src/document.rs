@@ -308,7 +308,7 @@ impl<'a> DocumentContext<'a> {
             icc_profiles: Default::default(),
             header_written: false,
             // what `OutputProfile` makes of the version, unless `new` says otherwise
-            resolved: crate::conformance::Resolved { ascii_only: false, object_streams: false, compress_streams: false },
+            resolved: crate::conformance::Resolved { ascii_only: false, object_streams: false, xref_streams: false, compression: None },
             pdfa: None,
             pdfa_level: None,
             pending_objects: Vec::new(),
@@ -730,7 +730,7 @@ impl<'a> DocumentContext<'a> {
 
         self.flush_object_stream()?;
 
-        if self.resolved.object_streams {
+        if self.resolved.xref_streams {
             let mut trailer = Trailer {
                 crossref_offset: 0,
                 document_catalog,
