@@ -29,10 +29,32 @@ use crate as lemon_pdf;
 use crate::object::{Formatter, IndirectObject, PdfDictionary};
 use lemon_pdf_derive::PdfFormat;
 
+/// How hard Flate works to make the data smaller: a bigger effort is slower for a smaller file.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash)]
+pub enum FlateLevel {
+    /// The fastest, for the biggest output.
+    Fast,
+    /// zlib's default (level 6).
+    #[default]
+    Default,
+    /// The smallest output, which is slow (level 9).
+    Best,
+}
+
+impl FlateLevel {
+    fn compression(self) -> Compression {
+        match self {
+            FlateLevel::Fast => Compression::fast(),
+            FlateLevel::Default => Compression::default(),
+            FlateLevel::Best => Compression::best(),
+        }
+    }
+}
+
 /// The ways lemon_pdf can encode stream data.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum StreamFilter {
-    Deflate,
+    Deflate(FlateLevel),
 }
 
 /// The filters (ISO 32000-1, 7.4) that decode the data of a stream.
@@ -50,7 +72,7 @@ pub enum Filter {
 impl From<StreamFilter> for Filter {
     fn from(filter: StreamFilter) -> Filter {
         match filter {
-            StreamFilter::Deflate => Filter::FlateDecode,
+            StreamFilter::Deflate(_) => Filter::FlateDecode,
         }
     }
 }
@@ -72,9 +94,9 @@ impl StreamEncoder {
     pub fn new(filter: Option<StreamFilter>) -> Self {
         let enc_type = match filter {
             None => StreamEncoderType::Identity(Cursor::new(Vec::new())),
-            Some(StreamFilter::Deflate) => StreamEncoderType::Deflate(BufWriter::with_capacity(
+            Some(StreamFilter::Deflate(level)) => StreamEncoderType::Deflate(BufWriter::with_capacity(
                 32 * 1024,
-                ZlibEncoder::new(Cursor::new(Vec::new()), Compression::default()),
+                ZlibEncoder::new(Cursor::new(Vec::new()), level.compression()),
             )),
         };
         StreamEncoder { enc_type }
@@ -133,7 +155,12 @@ impl<D> Stream<D> {
 
     /// A stream with the data compressed with Flate.
     pub fn deflated(dict: D, bytes: &[u8]) -> Result<Self> {
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        Self::deflated_with(dict, bytes, FlateLevel::Default)
+    }
+
+    /// A stream with the data compressed with Flate at `level`.
+    pub fn deflated_with(dict: D, bytes: &[u8], level: FlateLevel) -> Result<Self> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), level.compression());
         encoder.write_all(bytes)?;
         Ok(Stream {
             dict,
@@ -350,7 +377,7 @@ mod tests {
 
     #[test]
     fn encoder_output_round_trips() {
-        let mut encoder = StreamEncoder::new(Some(StreamFilter::Deflate));
+        let mut encoder = StreamEncoder::new(Some(StreamFilter::Deflate(FlateLevel::Default)));
         encoder.write_all(b"hello hello hello").unwrap();
         let stream = Stream::from_encoder(Dictionary::new(), encoder).unwrap();
         assert_eq!(stream.filter(), Some(Filter::FlateDecode));

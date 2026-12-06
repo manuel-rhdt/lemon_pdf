@@ -268,13 +268,11 @@ pub struct DocumentContext<'a> {
     icc_profiles: std::collections::HashMap<String, IndirectReference<Stream<IccProfileDict>>>,
     /// Whether the header is written, which fixes how the file is encoded.
     pub(crate) header_written: bool,
-    /// What the caller asked for (see `set_options`).
-    pub(crate) options: crate::conformance::WriteOptions,
     /// What the options and the document (version, PDF/A part) come to.
     pub(crate) resolved: crate::conformance::Resolved,
-    /// The part of PDF/A that the document is written for (see `set_pdfa`).
+    /// The part of PDF/A that the document is written for (see `DocumentContext::new`).
     pub(crate) pdfa: Option<crate::conformance::PdfAPart>,
-    /// The level of PDF/A that `set_pdfa_level` was called with.
+    /// The level of PDF/A that the document was created with.
     pub(crate) pdfa_level: Option<crate::conformance::PdfALevel>,
     /// Objects (number, serialized bytes) waiting to be written into an object stream.
     pending_objects: Vec<(u32, Vec<u8>)>,
@@ -298,7 +296,7 @@ impl<'a> std::fmt::Debug for DocumentContext<'a> {
 }
 
 impl<'a> DocumentContext<'a> {
-    pub fn with_writer<W: 'a + Write>(writer: W, version: Version) -> Result<Self, Error> {
+    pub(crate) fn from_writer<W: 'a + Write>(writer: W, version: Version) -> Self {
         let mut context = DocumentContext {
             output: OffsetTrackingWriter::new(Box::new(writer)),
             version,
@@ -309,9 +307,8 @@ impl<'a> DocumentContext<'a> {
             dangling_references: Default::default(),
             icc_profiles: Default::default(),
             header_written: false,
-            options: Default::default(),
-            // `Auto`: object streams are a feature of PDF 1.5
-            resolved: crate::conformance::WriteOptions::default().resolve(version, None).expect("`Auto` is never an error"),
+            // what `OutputProfile` makes of the version, unless `new` says otherwise
+            resolved: crate::conformance::Resolved { ascii_only: false, object_streams: false, xref_streams: false, compression: None },
             pdfa: None,
             pdfa_level: None,
             pending_objects: Vec::new(),
@@ -330,7 +327,7 @@ impl<'a> DocumentContext<'a> {
             page_labels: None,
             output_intents: Vec::new(),
         });
-        Ok(context)
+        context
     }
 
     /// Writes the header before the first object. (It is not written when the document is made,
@@ -512,7 +509,7 @@ impl<'a> DocumentContext<'a> {
     }
 
     /// Sets the metadata of the document from `metadata` (see `set_metadata`). If the document is
-    /// written for a level of PDF/A (`set_pdfa_level`), the packet identifies the file as that
+    /// written for a level of PDF/A (`DocumentContext::new`), the packet identifies the file as that
     /// level.
     pub fn set_xmp(&mut self, metadata: &crate::xmp::XmpMetadata) -> Result<(), Error> {
         self.set_metadata(&metadata.to_xml(self.pdfa_level))
@@ -596,6 +593,12 @@ impl<'a> DocumentContext<'a> {
         profile: Vec<u8>,
         components: i64,
     ) -> Result<IndirectReference<Stream<IccProfileDict>>, Error> {
+        // a profile that cannot be read is the caller's to judge: only a version that is known to
+        // be 3 or later (version 3 does not exist as a profile version; it is treated like 4) is
+        // refused where the file does not allow it
+        if crate::icc::inspect_profile(&profile).is_ok_and(|info| info.major_version >= 3) {
+            self.require(crate::conformance::Feature::IccProfileV4)?;
+        }
         let dict = IccProfileDict { n: components };
         let stream = self.encoded_stream(dict, &profile)?;
         self.write_object(stream)
@@ -652,10 +655,18 @@ impl<'a> DocumentContext<'a> {
 
     /// Sets the viewer preferences of the document (`/ViewerPreferences`), replacing the ones set
     /// before.
-    pub fn set_viewer_preferences(&mut self, preferences: ViewerPreferences) {
+    ///
+    /// Fails if an entry is newer than the version of the file (`PrintScaling` needs PDF 1.6;
+    /// `Duplex`, `PickTrayByPDFSize`, `PrintPageRange` and `NumCopies` need PDF 1.7). Entries that
+    /// are set through `viewer_preferences_mut` are checked when the document is finished.
+    pub fn set_viewer_preferences(&mut self, preferences: ViewerPreferences) -> Result<(), Error> {
+        for feature in preferences.features() {
+            self.require(feature)?;
+        }
         if let Some(catalog) = self.document_catalog.as_mut() {
             catalog.viewer_preferences = Some(preferences);
         }
+        Ok(())
     }
 
     /// The viewer preferences of the document, to change single entries. The document has none
@@ -706,6 +717,11 @@ impl<'a> DocumentContext<'a> {
         let page_tree = std::mem::take(&mut self.page_tree);
         self.write_reserved_object(self.page_tree_reference(), page_tree)?;
         let catalog = self.document_catalog.take().expect("No document catalog");
+        if let Some(preferences) = &catalog.viewer_preferences {
+            for feature in preferences.features() {
+                self.require(feature)?;
+            }
+        }
         self.write_object(catalog)
     }
 
@@ -733,7 +749,7 @@ impl<'a> DocumentContext<'a> {
 
         self.flush_object_stream()?;
 
-        if self.resolved.object_streams {
+        if self.resolved.xref_streams {
             let mut trailer = Trailer {
                 crossref_offset: 0,
                 document_catalog,

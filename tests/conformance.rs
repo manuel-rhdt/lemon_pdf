@@ -1,19 +1,21 @@
-use lemon_pdf::conformance::{Choice, ConformanceError, Feature, PdfAPart, WriteOptions};
+use lemon_pdf::conformance::standard::{Pdfa1b, Pdfa2b, Pdfa3b};
+use lemon_pdf::conformance::{AsciiOnly, ConformanceError, Feature, NoStandard, OutputProfile, PdfAPart, V14, V17};
 use lemon_pdf::font::builtin::BuiltInFont;
 use lemon_pdf::graphics_state::{BlendMode, ExtGState};
 use lemon_pdf::pagetree::Page;
-use lemon_pdf::{DocumentContext, Version};
+use lemon_pdf::DocumentContext;
 
 fn conformance_error(error: std::io::Error) -> ConformanceError {
     error.get_ref().and_then(|inner| inner.downcast_ref::<ConformanceError>()).cloned().expect("a conformance error")
 }
 
 fn document(part: Option<PdfAPart>) -> DocumentContext<'static> {
-    let mut context = DocumentContext::with_writer(Vec::new(), Version::Pdf1_7).unwrap();
-    if let Some(part) = part {
-        context.set_pdfa(part).unwrap();
+    match part {
+        None => OutputProfile::<V17>::new().build(Vec::new()),
+        Some(PdfAPart::Part1) => OutputProfile::<V17, Pdfa1b>::new().build(Vec::new()),
+        Some(PdfAPart::Part2) => OutputProfile::<V17, Pdfa2b>::new().build(Vec::new()),
+        Some(PdfAPart::Part3) => OutputProfile::<V17, Pdfa3b>::new().build(Vec::new()),
     }
-    context
 }
 
 #[test]
@@ -65,8 +67,7 @@ fn builtin_fonts_are_errors_in_every_pdfa_part() {
 fn pdfa1_files_have_no_object_streams() {
     let mut buffer = Vec::new();
     {
-        let mut context = DocumentContext::with_writer(&mut buffer, Version::Pdf1_7).unwrap();
-        context.set_pdfa(PdfAPart::Part1).unwrap();
+        let mut context = OutputProfile::<V17, Pdfa1b>::new().build(&mut buffer);
         let mut page = Page::new();
         page.add_content(&mut context, |_| Ok(())).unwrap();
         context.add_page(page).unwrap();
@@ -78,10 +79,8 @@ fn pdfa1_files_have_no_object_streams() {
 }
 
 #[test]
-fn object_streams_cannot_be_forced_on_in_pdfa1() {
-    let mut context = document(Some(PdfAPart::Part1));
-    let error = context.set_options(WriteOptions::default().with_object_streams(Choice::On)).unwrap_err();
-    assert!(matches!(conformance_error(error), ConformanceError::PdfA { feature: Feature::ObjectStreams, .. }));
+fn pdfa1_has_neither_object_streams_nor_transparency() {
+    let context = document(Some(PdfAPart::Part1));
     assert!(!context.object_streams());
     assert!(!context.allows(Feature::ObjectStreams));
     assert!(!context.allows(Feature::Transparency));
@@ -90,7 +89,7 @@ fn object_streams_cannot_be_forced_on_in_pdfa1() {
 #[test]
 fn pdf_1_4_files_are_written_without_object_streams() {
     let mut buffer = Vec::new();
-    let mut context = DocumentContext::with_writer(&mut buffer, Version::Pdf1_4).unwrap();
+    let mut context = OutputProfile::<V14>::new().build(&mut buffer);
     let mut page = Page::new();
     page.add_content(&mut context, |_| Ok(())).unwrap();
     context.add_page(page).unwrap();
@@ -100,17 +99,15 @@ fn pdf_1_4_files_are_written_without_object_streams() {
 }
 
 #[test]
-fn compression_is_the_default_and_a_choice() {
+fn compression_is_a_feature_of_the_profile() {
     use lemon_pdf::stream::StreamFilter;
-    assert_eq!(document(None).stream_filter(), Some(StreamFilter::Deflate));
-    let mut context = document(None);
-    context.set_options(WriteOptions::default().with_compression(Choice::Off)).unwrap();
-    assert_eq!(context.stream_filter(), None);
+    assert_eq!(document(None).stream_filter(), None);
+    assert_eq!(OutputProfile::<V17>::new().enable_compression().build(Vec::new()).stream_filter(), Some(StreamFilter::Deflate(lemon_pdf::stream::FlateLevel::Default)));
 
-    let write = |without: bool| {
+    let write = |compressed: bool| {
         let mut buffer = Vec::new();
-        let profile = lemon_pdf::conformance::OutputProfile::<lemon_pdf::conformance::V17>::new();
-        let mut context = if without { profile.without_compression() } else { profile }.build(&mut buffer).unwrap();
+        let profile = OutputProfile::<V17>::new();
+        let mut context = if compressed { profile.enable_compression() } else { profile }.build(&mut buffer);
         let mut page = Page::new();
         page.add_content(&mut context, |page| {
             for _ in 0..200 {
@@ -123,7 +120,7 @@ fn compression_is_the_default_and_a_choice() {
         context.finish().unwrap();
         buffer
     };
-    let (compressed, raw) = (write(false), write(true));
+    let (compressed, raw) = (write(true), write(false));
     assert!(compressed.len() < raw.len());
     assert!(String::from_utf8_lossy(&raw).contains("1 0 0 1 re") || String::from_utf8_lossy(&raw).contains(" re"));
 }
@@ -133,10 +130,10 @@ fn without_compression_nothing_is_compressed() {
     use lemon_pdf::conformance::{OutputProfile, V17};
     use lemon_pdf::image::Image;
     for without in [false, true] {
-        let profile = OutputProfile::<V17>::new();
+        let profile = OutputProfile::<V17>::new().enable_object_streams();
         let mut buffer = Vec::new();
         {
-            let mut context = if without { profile.without_compression() } else { profile }.build(&mut buffer).unwrap();
+            let mut context = if without { profile } else { profile.enable_compression() }.build(&mut buffer);
             // object streams are on: they and the cross-reference stream are streams too
             assert!(context.object_streams());
             let image = Image::from_rgb8(4, 4, vec![7; 48]).unwrap();
@@ -168,17 +165,16 @@ fn ascii85_decode(encoded: &[u8]) -> Vec<u8> {
 
 #[test]
 fn an_ascii_only_file_has_only_ascii_bytes() {
-    use lemon_pdf::conformance::{AsciiOnly, OutputProfile, PdfA2, V17};
     use lemon_pdf::image::Image;
     use lemon_pdf::object::TextString;
     use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
 
     for compressed in [true, false] {
-        let profile = OutputProfile::<V17, PdfA2, AsciiOnly>::new();
-        let profile = if compressed { profile } else { profile.without_compression() };
+        let profile = OutputProfile::<V17, Pdfa2b, AsciiOnly>::new();
+        let profile = if compressed { profile.enable_compression() } else { profile };
         let mut buffer = Vec::new();
         {
-            let mut context = profile.build(&mut buffer).unwrap();
+            let mut context = profile.build(&mut buffer);
             assert!(context.ascii_only() && !context.object_streams());
             context.document_info.insert("Title".to_owned(), TextString("Grüße €".to_owned()));
             context
@@ -218,10 +214,7 @@ fn ascii_only_content_can_be_decoded_again() {
     use lemon_pdf::conformance::{AsciiOnly, OutputProfile, V17};
     let mut buffer = Vec::new();
     {
-        let mut context = OutputProfile::<V17, lemon_pdf::conformance::NoStandard, AsciiOnly>::new()
-            .without_compression()
-            .build(&mut buffer)
-            .unwrap();
+        let mut context = OutputProfile::<V17, lemon_pdf::conformance::NoStandard, AsciiOnly>::new().build(&mut buffer);
         let mut page = Page::new();
         page.add_content(&mut context, |page| page.content.rect(lemon_pdf::Pt(1.0), lemon_pdf::Pt(2.0), lemon_pdf::Pt(3.0), lemon_pdf::Pt(4.0))).unwrap();
         context.add_page(page).unwrap();
@@ -237,27 +230,9 @@ fn ascii_only_content_can_be_decoded_again() {
 }
 
 #[test]
-fn ascii_only_conflicts_with_forced_object_streams() {
-    let mut context = document(None);
-    let error = context
-        .set_options(WriteOptions::default().with_ascii_only(Choice::On).with_object_streams(Choice::On))
-        .unwrap_err();
-    assert!(matches!(conformance_error(error), ConformanceError::Conflict { feature: Feature::ObjectStreams, .. }));
-    context.set_options(WriteOptions::default().with_ascii_only(Choice::On)).unwrap();
+fn ascii_only_has_no_object_streams() {
+    let context = OutputProfile::<V17, NoStandard, AsciiOnly>::new().build(Vec::new());
     assert!(context.ascii_only() && !context.object_streams());
-}
-
-#[test]
-fn ascii_only_cannot_be_switched_after_the_file_has_begun() {
-    let mut context = document(None);
-    // nothing is written yet: the options can still change
-    context.set_options(WriteOptions::default().with_ascii_only(Choice::On)).unwrap();
-    context.set_options(WriteOptions::default()).unwrap();
-    // the first object makes the header
-    context.write_image(lemon_pdf::image::Image::from_rgb8(1, 1, vec![0; 3]).unwrap()).unwrap();
-    assert!(context.set_options(WriteOptions::default().with_ascii_only(Choice::On)).is_err());
-    // what does not change the encoding is still fine
-    context.set_options(WriteOptions::default().with_compression(Choice::Off)).unwrap();
 }
 
 #[test]
@@ -268,11 +243,11 @@ fn the_metadata_says_the_level_that_the_document_is_written_for() {
     let write = |level: Option<PdfALevel>| {
         let mut output = Vec::new();
         {
-            let mut context = DocumentContext::with_writer(&mut output, Version::Pdf1_7).unwrap();
-            if let Some(level) = level {
-                context.set_pdfa_level(level).unwrap();
-                assert_eq!(context.pdfa_level(), Some(level));
-            }
+            let mut context = match level {
+                Some(PdfALevel::Pdfa2u) => OutputProfile::<V17, lemon_pdf::conformance::standard::Pdfa2u>::new().build(&mut output),
+                _ => OutputProfile::<V17>::new().build(&mut output),
+            };
+            assert_eq!(context.pdfa_level(), level);
             context.set_xmp(&XmpMetadata { title: Some("T".into()), ..Default::default() }).unwrap();
             context.finish().unwrap();
         }
@@ -281,10 +256,25 @@ fn the_metadata_says_the_level_that_the_document_is_written_for() {
     let pdf = write(Some("2u".parse().unwrap()));
     assert!(pdf.contains("<pdfaid:part>2</pdfaid:part>") && pdf.contains("<pdfaid:conformance>U</pdfaid:conformance>"));
     assert!(!write(None).contains("pdfaid"));
+}
 
-    // a part that is set later replaces a level of another part
-    let mut context = DocumentContext::with_writer(Vec::new(), Version::Pdf1_7).unwrap();
-    context.set_pdfa_level("2b".parse().unwrap()).unwrap();
-    context.set_pdfa(PdfAPart::Part3).unwrap();
-    assert_eq!(context.pdfa_level(), None);
+#[test]
+fn sixteen_bit_images_and_icc_v4_profiles_need_pdf_15() {
+    use lemon_pdf::image::{BitDepth, ColorSpace, Image};
+    let image = || Image::new(1, 1, ColorSpace::DeviceGray, BitDepth::Sixteen, vec![0, 0]).unwrap();
+    let mut old = OutputProfile::<V14>::new().build(Vec::new());
+    let error = conformance_error(old.write_image(image()).unwrap_err());
+    assert!(matches!(error, ConformanceError::Version { .. }), "{error}");
+    OutputProfile::<V17>::new().build(Vec::new()).write_image(image()).unwrap();
+    // the sRGB profile that is built in is version 2, a version 4 one is not for PDF/A-1
+    let v4 = lemon_pdf::icc::display_p3_profile();
+    let info = lemon_pdf::icc::inspect_profile(&v4).unwrap();
+    assert!(info.major_version >= 3, "the profile is meant to be version 4");
+    {
+        let error = conformance_error(document(Some(PdfAPart::Part1)).write_icc_profile(v4.clone(), 3).unwrap_err());
+        assert!(matches!(error, ConformanceError::PdfA { .. }), "{error}");
+        assert!(old.write_icc_profile(v4.clone(), 3).is_err());
+        document(Some(PdfAPart::Part2)).write_icc_profile(v4, 3).unwrap();
+    }
+    document(Some(PdfAPart::Part1)).write_icc_profile(lemon_pdf::icc::srgb_profile(), 3).unwrap();
 }

@@ -15,6 +15,7 @@
 use std::fmt;
 
 use crate::document::Version;
+use crate::stream::FlateLevel;
 use crate::DocumentContext;
 
 /// A part of the PDF/A standard (ISO 19005) that a document is written for.
@@ -56,28 +57,24 @@ pub enum PdfAConformance {
     U,
 }
 
-/// A part of PDF/A with a conformance level, like `PDF/A-2b`. This is what the XMP metadata of a
-/// file says (`pdfaid:part` and `pdfaid:conformance`).
+/// A part of PDF/A with a conformance level, like `PDF/A-2b`: the levels that the standard has, so
+/// that no other combination can be made (part 1 has no level U). This is what the XMP metadata of
+/// a file says (`pdfaid:part` and `pdfaid:conformance`).
+///
+/// ```compile_fail
+/// let _ = lemon_pdf::conformance::PdfALevel::Pdfa1u;
+/// ```
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub struct PdfALevel {
-    part: PdfAPart,
-    conformance: PdfAConformance,
+pub enum PdfALevel {
+    Pdfa1a,
+    Pdfa1b,
+    Pdfa2a,
+    Pdfa2b,
+    Pdfa2u,
+    Pdfa3a,
+    Pdfa3b,
+    Pdfa3u,
 }
-
-/// A conformance level that the part does not have (level U of part 1).
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct InvalidPdfALevel {
-    pub part: PdfAPart,
-    pub conformance: PdfAConformance,
-}
-
-impl fmt::Display for InvalidPdfALevel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} has no level {}", self.part, self.conformance)
-    }
-}
-
-impl std::error::Error for InvalidPdfALevel {}
 
 impl fmt::Display for PdfAConformance {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -90,33 +87,33 @@ impl fmt::Display for PdfAConformance {
 }
 
 impl PdfALevel {
-    /// The level `conformance` of `part`. Part 1 has the levels A and B only.
-    pub fn new(part: PdfAPart, conformance: PdfAConformance) -> Result<Self, InvalidPdfALevel> {
-        if part == PdfAPart::Part1 && conformance == PdfAConformance::U {
-            return Err(InvalidPdfALevel { part, conformance });
+    pub const fn part(self) -> PdfAPart {
+        match self {
+            PdfALevel::Pdfa1a | PdfALevel::Pdfa1b => PdfAPart::Part1,
+            PdfALevel::Pdfa2a | PdfALevel::Pdfa2b | PdfALevel::Pdfa2u => PdfAPart::Part2,
+            PdfALevel::Pdfa3a | PdfALevel::Pdfa3b | PdfALevel::Pdfa3u => PdfAPart::Part3,
         }
-        Ok(PdfALevel { part, conformance })
     }
 
-    pub fn part(self) -> PdfAPart {
-        self.part
-    }
-
-    pub fn conformance(self) -> PdfAConformance {
-        self.conformance
+    pub const fn conformance(self) -> PdfAConformance {
+        match self {
+            PdfALevel::Pdfa1a | PdfALevel::Pdfa2a | PdfALevel::Pdfa3a => PdfAConformance::A,
+            PdfALevel::Pdfa1b | PdfALevel::Pdfa2b | PdfALevel::Pdfa3b => PdfAConformance::B,
+            PdfALevel::Pdfa2u | PdfALevel::Pdfa3u => PdfAConformance::U,
+        }
     }
 
     /// Whether the level needs a tagged PDF (level A). The writer does not check that the
     /// document has a structure tree.
-    pub fn needs_tags(self) -> bool {
-        self.conformance == PdfAConformance::A
+    pub const fn needs_tags(self) -> bool {
+        matches!(self.conformance(), PdfAConformance::A)
     }
 }
 
 impl fmt::Display for PdfALevel {
     /// As the standard says it: `PDF/A-2b`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", self.part, self.conformance.to_string().to_ascii_lowercase())
+        write!(f, "{}{}", self.part(), self.conformance().to_string().to_ascii_lowercase())
     }
 }
 
@@ -143,7 +140,17 @@ impl std::str::FromStr for PdfALevel {
         if chars.next().is_some() {
             return Err(format!("`{text}` is not a level of PDF/A (1a, 1b, 2a, 2b, 2u, 3a, 3b or 3u)"));
         }
-        PdfALevel::new(part, conformance).map_err(|error| error.to_string())
+        Ok(match (part, conformance) {
+            (PdfAPart::Part1, PdfAConformance::A) => PdfALevel::Pdfa1a,
+            (PdfAPart::Part1, PdfAConformance::B) => PdfALevel::Pdfa1b,
+            (PdfAPart::Part1, PdfAConformance::U) => return Err(format!("`{text}`: PDF/A-1 has no level U (1a or 1b)")),
+            (PdfAPart::Part2, PdfAConformance::A) => PdfALevel::Pdfa2a,
+            (PdfAPart::Part2, PdfAConformance::B) => PdfALevel::Pdfa2b,
+            (PdfAPart::Part2, PdfAConformance::U) => PdfALevel::Pdfa2u,
+            (PdfAPart::Part3, PdfAConformance::A) => PdfALevel::Pdfa3a,
+            (PdfAPart::Part3, PdfAConformance::B) => PdfALevel::Pdfa3b,
+            (PdfAPart::Part3, PdfAConformance::U) => PdfALevel::Pdfa3u,
+        })
     }
 }
 
@@ -154,8 +161,18 @@ pub enum Feature {
     /// Constant opacity other than 1, a blend mode other than `Normal`, a soft mask,
     /// a transparency group or an image with an alpha channel.
     Transparency,
-    /// Objects stored in object streams, with a cross-reference stream.
+    /// Objects stored in object streams (which need a cross-reference stream).
     ObjectStreams,
+    /// A cross-reference stream instead of a cross-reference table.
+    XrefStreams,
+    /// Image samples of 16 bits.
+    SixteenBitImages,
+    /// An ICC profile of version 4 (ICC.1:2001-12 and later).
+    IccProfileV4,
+    /// The `PrintScaling` entry of the viewer preferences.
+    ViewerPrintScaling,
+    /// The viewer preferences `Duplex`, `PickTrayByPDFSize`, `PrintPageRange` and `NumCopies`.
+    ViewerPrintOptions,
     /// A font whose program is not in the file (the 14 standard fonts of `BuiltInFont`).
     UnembeddedFont,
 }
@@ -166,6 +183,11 @@ impl Feature {
         match self {
             Feature::Transparency => "transparency",
             Feature::ObjectStreams => "object streams",
+            Feature::XrefStreams => "a cross-reference stream",
+            Feature::SixteenBitImages => "an image with 16 bits per component",
+            Feature::IccProfileV4 => "an ICC profile of version 4",
+            Feature::ViewerPrintScaling => "the viewer preference PrintScaling",
+            Feature::ViewerPrintOptions => "the viewer preferences Duplex, PickTrayByPDFSize, PrintPageRange and NumCopies",
             Feature::UnembeddedFont => "a font that is not embedded",
         }
     }
@@ -174,7 +196,11 @@ impl Feature {
     pub fn min_version(self) -> Version {
         match self {
             Feature::Transparency => Version::Pdf1_4,
-            Feature::ObjectStreams => Version::Pdf1_5,
+            Feature::ObjectStreams | Feature::XrefStreams | Feature::SixteenBitImages | Feature::IccProfileV4 => {
+                Version::Pdf1_5
+            }
+            Feature::ViewerPrintScaling => Version::Pdf1_6,
+            Feature::ViewerPrintOptions => Version::Pdf1_7,
             Feature::UnembeddedFont => Version::Pdf1_4,
         }
     }
@@ -185,9 +211,10 @@ impl Feature {
             // ISO 19005-1, 6.4
             (Feature::Transparency, PdfAPart::Part1) => Some("ISO 19005-1, 6.4 forbids transparency"),
             // ISO 19005-1, 6.1.4
-            (Feature::ObjectStreams, PdfAPart::Part1) => {
+            (Feature::ObjectStreams | Feature::XrefStreams, PdfAPart::Part1) => {
                 Some("ISO 19005-1, 6.1.4 forbids object streams and cross-reference streams")
             }
+            (Feature::IccProfileV4, PdfAPart::Part1) => Some("ISO 19005-1 only allows ICC profiles of version 2"),
             // ISO 19005-1, 6.3.4, and the same in the later parts
             (Feature::UnembeddedFont, _) => Some("all fonts have to be embedded (ISO 19005, 6.3.4 / 6.2.11.4.1)"),
             _ => None,
@@ -202,8 +229,6 @@ pub enum ConformanceError {
     Version { feature: Feature, required: Version, actual: Version },
     /// The standard that the file is written for does not allow the feature.
     PdfA { feature: Feature, part: PdfAPart, reason: &'static str },
-    /// Another choice that was made excludes the feature.
-    Conflict { feature: Feature, reason: &'static str },
 }
 
 impl fmt::Display for ConformanceError {
@@ -214,9 +239,6 @@ impl fmt::Display for ConformanceError {
             }
             ConformanceError::PdfA { feature, part, reason } => {
                 write!(f, "{} is not allowed in {}: {}", feature.name(), part, reason)
-            }
-            ConformanceError::Conflict { feature, reason } => {
-                write!(f, "{} cannot be used with {}", feature.name(), reason)
             }
         }
     }
@@ -246,129 +268,79 @@ impl Feature {
     }
 }
 
-/// A choice about how the file is written, as the caller states it.
-///
-/// `Auto` lets the writer pick: it takes the feature when the version and the standard of the
-/// document allow it. `On` and `Off` are decisions: `On` for a feature that is not allowed is an
-/// error (see [`WriteOptions`]), `Off` never is.
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash)]
-pub enum Choice {
-    #[default]
-    Auto,
-    On,
-    Off,
-}
-
-/// The choices about how a document is written that do not change what it says.
-///
-/// The options are what the caller asked for; what is written follows from them and from the
-/// version and the PDF/A part of the document (the `DocumentContext::object_streams` and so on
-/// give the result). A combination that cannot be written is an error when it is set, not when
-/// the file is written: `set_options` and `set_pdfa` both fail and leave the document as it was.
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct WriteOptions {
-    /// Store small objects in object streams and write a cross-reference stream.
-    pub object_streams: Choice,
-    /// Write a file that has only ASCII bytes, which can be sent through channels that are not
-    /// binary safe: every stream is encoded in base 85 (after the other encoding, if it has one),
-    /// the header has no binary marker, and the objects are not stored in object streams and the
-    /// cross-reference stream is a table (both are binary). `Auto` is off. Forcing object streams
-    /// on at the same time is an error.
-    pub ascii_only: Choice,
-    /// Compress the streams (content streams, images, ICC profiles, object streams, ...) with Flate.
-    /// `Auto` does. Data that is given already encoded (the data of a JPEG or PNG file) is copied
-    /// as it is, whatever this says.
-    pub compress_streams: Choice,
-}
-
-impl Choice {
-    /// What the choice comes to for `feature`.
-    fn resolve(self, feature: Feature, version: Version, pdfa: Option<PdfAPart>) -> Result<bool, ConformanceError> {
-        match self {
-            Choice::Off => Ok(false),
-            Choice::On => feature.check(version, pdfa).map(|()| true),
-            Choice::Auto => Ok(feature.check(version, pdfa).is_ok()),
-        }
-    }
-}
-
-/// What the options come to for a document.
+/// What the profile of a document comes to, as the writer uses it.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) struct Resolved {
     pub ascii_only: bool,
+    /// Objects are stored in object streams, which implies `xref_streams`.
     pub object_streams: bool,
-    pub compress_streams: bool,
+    /// The cross-reference information is a stream.
+    pub xref_streams: bool,
+    pub compression: Option<FlateLevel>,
 }
 
-impl WriteOptions {
-    /// Sets whether objects are stored in object streams.
-    pub fn with_object_streams(mut self, choice: Choice) -> Self {
-        self.object_streams = choice;
-        self
+/// The configuration of a document: the version of the file, the level of PDF/A, and what is
+/// written because of them. It has no type parameters, so a program can pass it around, and it
+/// can only be made by [`OutputProfile::config`]: every configuration has been checked by the
+/// compiler, and there is no combination that the writer would have to refuse.
+///
+/// A program that learns the profile when it runs (a command-line option, say) has to say what
+/// it does for every case: a `match` that makes the profile of each level, which the compiler
+/// checks to be complete.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct WriterConfig {
+    version: Version,
+    pdfa: Option<PdfALevel>,
+    resolved: Resolved,
+}
+
+impl WriterConfig {
+    /// The version of the file.
+    pub fn version(&self) -> Version {
+        self.version
     }
 
-    /// Sets whether the file has only ASCII bytes.
-    pub fn with_ascii_only(mut self, choice: Choice) -> Self {
-        self.ascii_only = choice;
-        self
+    /// The level of PDF/A that the file is written for, if it is.
+    pub fn pdfa_level(&self) -> Option<PdfALevel> {
+        self.pdfa
     }
 
-    /// Sets whether the streams are compressed.
-    pub fn with_compression(mut self, choice: Choice) -> Self {
-        self.compress_streams = choice;
-        self
+    /// Whether the file has only ASCII bytes.
+    pub fn ascii_only(&self) -> bool {
+        self.resolved.ascii_only
     }
 
-    pub(crate) fn resolve(&self, version: Version, pdfa: Option<PdfAPart>) -> Result<Resolved, ConformanceError> {
-        let ascii_only = self.ascii_only == Choice::On;
-        let object_streams = if ascii_only {
-            if self.object_streams == Choice::On {
-                return Err(ConformanceError::Conflict {
-                    feature: Feature::ObjectStreams,
-                    reason: "ASCII-only output (object streams and the cross-reference stream are binary)",
-                });
-            }
-            false
-        } else {
-            self.object_streams.resolve(Feature::ObjectStreams, version, pdfa)?
-        };
-        Ok(Resolved {
-            ascii_only,
-            object_streams,
-            // nothing that is supported forbids it
-            compress_streams: self.compress_streams != Choice::Off,
-        })
+    /// Whether the objects are stored in object streams (which come with a cross-reference
+    /// stream).
+    pub fn object_streams(&self) -> bool {
+        self.resolved.object_streams
+    }
+
+    /// Whether the cross-reference information is a stream (it is if there are object streams).
+    pub fn xref_streams(&self) -> bool {
+        self.resolved.xref_streams
+    }
+
+    /// The level that the streams are compressed with, if they are.
+    pub fn compression(&self) -> Option<FlateLevel> {
+        self.resolved.compression
     }
 }
 
 impl<'a> DocumentContext<'a> {
-    /// Declares that the document is written for `part` of PDF/A: from now on the features that
-    /// the part does not allow are errors, and the choices that are `Auto` are made as the part
-    /// allows (object streams are off for part 1).
-    ///
-    /// Fails, and changes nothing, if an option has been set to a value that the part does not
-    /// allow. This does not write anything (the XMP metadata and the output intent are the
-    /// caller's: see `set_metadata` and `add_output_intent`) and does not check what is already
-    /// written.
-    pub fn set_pdfa(&mut self, part: PdfAPart) -> std::io::Result<()> {
-        let resolved = self.options.resolve(self.version, Some(part))?;
-        self.check_encoding_unchanged(&resolved)?;
-        self.pdfa = Some(part);
-        self.pdfa_level = self.pdfa_level.filter(|level| level.part() == part);
-        self.resolved = resolved;
-        Ok(())
+    /// A document written to `writer` with the configuration `config`: the features that its
+    /// version or its level of PDF/A do not allow are errors. This does not write anything (the
+    /// XMP metadata and the output intent are the caller's: see `set_xmp` and
+    /// `add_output_intent`).
+    pub fn new<W: 'a + std::io::Write>(writer: W, config: WriterConfig) -> Self {
+        let mut context = Self::from_writer(writer, config.version);
+        context.resolved = config.resolved;
+        context.pdfa = config.pdfa.map(PdfALevel::part);
+        context.pdfa_level = config.pdfa;
+        context
     }
 
-    /// Like [`set_pdfa`](Self::set_pdfa) for the level `level`, which is also what `set_xmp` says
-    /// in the metadata, so that the file claims what the writer has kept to.
-    pub fn set_pdfa_level(&mut self, level: PdfALevel) -> std::io::Result<()> {
-        self.set_pdfa(level.part())?;
-        self.pdfa_level = Some(level);
-        Ok(())
-    }
-
-    /// The level of PDF/A that the document is written for, if `set_pdfa_level` was called.
+    /// The level of PDF/A that the document is written for, if it is.
     pub fn pdfa_level(&self) -> Option<PdfALevel> {
         self.pdfa_level
     }
@@ -378,36 +350,9 @@ impl<'a> DocumentContext<'a> {
         self.pdfa
     }
 
-    /// Sets the options. Fails, and changes nothing, if they ask for something that the version
-    /// or the PDF/A part of the document does not allow.
-    pub fn set_options(&mut self, options: WriteOptions) -> std::io::Result<()> {
-        let resolved = options.resolve(self.version, self.pdfa)?;
-        self.check_encoding_unchanged(&resolved)?;
-        self.resolved = resolved;
-        self.options = options;
-        Ok(())
-    }
-
     /// Whether the file has only ASCII bytes.
     pub fn ascii_only(&self) -> bool {
         self.resolved.ascii_only
-    }
-
-    /// Whether a file that has begun can be written with `resolved`: ASCII-only output cannot be
-    /// switched on or off once there is a header.
-    fn check_encoding_unchanged(&self, resolved: &Resolved) -> std::io::Result<()> {
-        if self.header_written && resolved.ascii_only != self.resolved.ascii_only {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "ASCII-only output cannot be changed after the first object is written",
-            ));
-        }
-        Ok(())
-    }
-
-    /// The options as they were set.
-    pub fn options(&self) -> WriteOptions {
-        self.options
     }
 
     /// Whether the objects are stored in object streams (with a cross-reference stream).
@@ -415,16 +360,21 @@ impl<'a> DocumentContext<'a> {
         self.resolved.object_streams
     }
 
+    /// Whether the cross-reference information is a stream.
+    pub fn xref_streams(&self) -> bool {
+        self.resolved.xref_streams
+    }
+
     /// The filter that the streams of the document are written with: what the streams do not have
     /// a reason to be written differently get (`None` is without compression).
     pub fn stream_filter(&self) -> Option<crate::stream::StreamFilter> {
-        self.resolved.compress_streams.then_some(crate::stream::StreamFilter::Deflate)
+        self.resolved.compression.map(crate::stream::StreamFilter::Deflate)
     }
 
     /// A stream of `bytes`, compressed if the document compresses its streams.
     pub fn encoded_stream<D>(&self, dict: D, bytes: &[u8]) -> std::io::Result<crate::stream::Stream<D>> {
-        match self.stream_filter() {
-            Some(_) => crate::stream::Stream::deflated(dict, bytes),
+        match self.resolved.compression {
+            Some(level) => crate::stream::Stream::deflated_with(dict, bytes, level),
             None => Ok(crate::stream::Stream::new(dict, bytes.to_vec())),
         }
     }
@@ -483,41 +433,67 @@ ladder! {
 
 /// A standard that a document conforms to, as a type, for [`OutputProfile`].
 pub trait Standard {
-    /// The part of PDF/A, if it is one.
-    const PDFA: Option<PdfAPart>;
+    /// The level of PDF/A, if it is one.
+    const PDFA: Option<PdfALevel>;
 }
 
 /// No standard: only the version limits what the document may have.
 #[derive(Debug, Copy, Clone)]
 pub enum NoStandard {}
-/// PDF/A-1 (ISO 19005-1).
-#[derive(Debug, Copy, Clone)]
-pub enum PdfA1 {}
-/// PDF/A-2 (ISO 19005-2).
-#[derive(Debug, Copy, Clone)]
-pub enum PdfA2 {}
-/// PDF/A-3 (ISO 19005-3).
-#[derive(Debug, Copy, Clone)]
-pub enum PdfA3 {}
 
 impl Standard for NoStandard {
-    const PDFA: Option<PdfAPart> = None;
-}
-impl Standard for PdfA1 {
-    const PDFA: Option<PdfAPart> = Some(PdfAPart::Part1);
-}
-impl Standard for PdfA2 {
-    const PDFA: Option<PdfAPart> = Some(PdfAPart::Part2);
-}
-impl Standard for PdfA3 {
-    const PDFA: Option<PdfAPart> = Some(PdfAPart::Part3);
+    const PDFA: Option<PdfALevel> = None;
 }
 
-/// The standards that allow object streams (the version has to as well: `AtLeast15`).
-pub trait AllowsObjectStreams: Standard {}
+/// The standards that allow cross-reference streams (the version has to as well: `AtLeast15`).
+pub trait AllowsXrefStreams: Standard {}
+impl AllowsXrefStreams for NoStandard {}
+
+/// The standards that allow object streams, which need cross-reference streams.
+pub trait AllowsObjectStreams: AllowsXrefStreams {}
 impl AllowsObjectStreams for NoStandard {}
-impl AllowsObjectStreams for PdfA2 {}
-impl AllowsObjectStreams for PdfA3 {}
+
+/// The levels of PDF/A as types, for [`OutputProfile`]: `standard::Pdfa2b` is the type of
+/// `PdfALevel::Pdfa2b`.
+pub mod standard {
+    use super::{AllowsObjectStreams, AllowsXrefStreams, PdfALevel, Standard};
+
+    macro_rules! levels {
+        ($($(#[$doc:meta])* $name:ident: $object_streams:tt;)*) => {$(
+            $(#[$doc])*
+            #[derive(Debug, Copy, Clone)]
+            pub enum $name {}
+            impl Standard for $name {
+                const PDFA: Option<PdfALevel> = Some(PdfALevel::$name);
+            }
+            levels!(@streams $name $object_streams);
+        )*};
+        (@streams $name:ident yes) => {
+            impl AllowsXrefStreams for $name {}
+            impl AllowsObjectStreams for $name {}
+        };
+        (@streams $name:ident no) => {};
+    }
+
+    levels! {
+        /// PDF/A-1a (ISO 19005-1): tagged.
+        Pdfa1a: no;
+        /// PDF/A-1b (ISO 19005-1).
+        Pdfa1b: no;
+        /// PDF/A-2a (ISO 19005-2): tagged.
+        Pdfa2a: yes;
+        /// PDF/A-2b (ISO 19005-2).
+        Pdfa2b: yes;
+        /// PDF/A-2u (ISO 19005-2): text in Unicode.
+        Pdfa2u: yes;
+        /// PDF/A-3a (ISO 19005-3): tagged.
+        Pdfa3a: yes;
+        /// PDF/A-3b (ISO 19005-3).
+        Pdfa3b: yes;
+        /// PDF/A-3u (ISO 19005-3): text in Unicode.
+        Pdfa3u: yes;
+    }
+}
 
 /// How the bytes of the file may look, as a type, for [`OutputProfile`].
 pub trait Encoding {
@@ -528,7 +504,7 @@ pub trait Encoding {
 /// The file may have any bytes (the default).
 #[derive(Debug, Copy, Clone)]
 pub enum Binary {}
-/// The file has only ASCII bytes (see `WriteOptions::ascii_only`).
+/// The file has only ASCII bytes (every stream in base 85, no binary marker, no object or cross-reference streams).
 #[derive(Debug, Copy, Clone)]
 pub enum AsciiOnly {}
 
@@ -543,50 +519,61 @@ impl Encoding for AsciiOnly {
 pub trait AllowsBinary: Encoding {}
 impl AllowsBinary for Binary {}
 
-/// The settings of a document that decide what it may have, as types, and the choices that are
-/// made within them. A choice that the version and standard do not allow is a type error, because
-/// the method that forces it is only there when they allow it:
+/// The settings of a document that decide what it may have, as types, and the features that are
+/// switched on within them. This is the only way to make a [`WriterConfig`], so a document is
+/// always written with a configuration that is valid.
+///
+/// A new profile has no optional feature on ([`recommended`](Self::recommended) has the ones that
+/// its types allow). A feature is enabled with a method that only exists
+/// for the profiles that support it, so asking for what the version, the standard or the encoding
+/// do not allow does not compile:
 ///
 /// ```
-/// use lemon_pdf::conformance::{OutputProfile, PdfA2, V17};
-/// let context = OutputProfile::<V17, PdfA2>::new().force_object_streams().build(Vec::new()).unwrap();
+/// use lemon_pdf::conformance::{standard::Pdfa2b, OutputProfile, V17};
+/// let context = OutputProfile::<V17, Pdfa2b>::new().enable_compression().enable_object_streams().build(Vec::new());
 /// assert!(context.object_streams());
 /// ```
 ///
 /// ```compile_fail
-/// use lemon_pdf::conformance::{OutputProfile, PdfA1, V17};
+/// use lemon_pdf::conformance::{standard::Pdfa1b, OutputProfile, V17};
 /// // PDF/A-1 has no object streams
-/// let _ = OutputProfile::<V17, PdfA1>::new().force_object_streams();
+/// let _ = OutputProfile::<V17, Pdfa1b>::new().enable_object_streams();
 /// ```
 ///
 /// ```compile_fail
-/// use lemon_pdf::conformance::{AsciiOnly, OutputProfile, PdfA2, V17};
+/// use lemon_pdf::conformance::{standard::Pdfa1b, OutputProfile, V17};
+/// // and no cross-reference streams
+/// let _ = OutputProfile::<V17, Pdfa1b>::new().enable_xref_streams();
+/// ```
+///
+/// ```compile_fail
+/// use lemon_pdf::conformance::{standard::Pdfa2b, AsciiOnly, OutputProfile, V17};
 /// // object streams are binary
-/// let _ = OutputProfile::<V17, PdfA2, AsciiOnly>::new().force_object_streams();
+/// let _ = OutputProfile::<V17, Pdfa2b, AsciiOnly>::new().enable_object_streams();
 /// ```
 ///
 /// ```compile_fail
 /// use lemon_pdf::conformance::{OutputProfile, V14};
 /// // object streams are a feature of PDF 1.5
-/// let _ = OutputProfile::<V14>::new().force_object_streams();
+/// let _ = OutputProfile::<V14>::new().enable_object_streams();
 /// ```
 ///
-/// Only what decides validity is in the type; the choices that are always allowed are values
-/// ([`WriteOptions`]). `build` returns the ordinary [`DocumentContext`], so the types do not
-/// spread through the rest of the API. When the profile is only known when the program runs, use
-/// `DocumentContext::set_pdfa` and `set_options`, which check the same rules at runtime.
+/// [`config`](Self::config) has no type parameters, so the types do not spread through the rest
+/// of the API; it says which features are on (`WriterConfig::object_streams` and the like).
 ///
-/// The PDF/A parts have rules that are not about the features that are checked here (the XMP
+/// The PDF/A levels have rules that are not about the features that are checked here (the XMP
 /// metadata, the output intent); the profile does not write those.
 #[derive(Debug)]
 pub struct OutputProfile<V: PdfVersion, S: Standard = NoStandard, E: Encoding = Binary> {
-    options: WriteOptions,
+    object_streams: bool,
+    xref_streams: bool,
+    compression: Option<FlateLevel>,
     profile: std::marker::PhantomData<(V, S, E)>,
 }
 
 impl<V: PdfVersion, S: Standard, E: Encoding> Default for OutputProfile<V, S, E> {
     fn default() -> Self {
-        OutputProfile { options: WriteOptions::default(), profile: std::marker::PhantomData }
+        OutputProfile { object_streams: false, xref_streams: false, compression: None, profile: std::marker::PhantomData }
     }
 }
 
@@ -595,48 +582,83 @@ impl<V: PdfVersion, S: Standard, E: Encoding> OutputProfile<V, S, E> {
         Self::default()
     }
 
-    /// Never uses object streams, whatever the profile allows.
-    pub fn without_object_streams(mut self) -> Self {
-        self.options.object_streams = Choice::Off;
+    /// The recommended profile: compressed streams, and object streams (with the cross-reference
+    /// stream they need) where the version, the standard and the encoding allow them. It is what
+    /// most programs want; the features that it switches on can grow with the crate, so use `new`
+    /// and the `enable_` methods for a file whose bytes must not change with an update.
+    pub fn recommended() -> Self {
+        let part = S::PDFA.map(PdfALevel::part);
+        let compact = !E::ASCII
+            && Feature::ObjectStreams.check(V::VERSION, part).is_ok()
+            && Feature::XrefStreams.check(V::VERSION, part).is_ok();
+        OutputProfile {
+            object_streams: compact,
+            xref_streams: compact,
+            compression: Some(FlateLevel::Default),
+            profile: std::marker::PhantomData,
+        }
+    }
+
+    /// Compresses the streams with Flate at its default level (every version, standard and
+    /// encoding allows it; in an ASCII-only file the compressed data is written in base 85). Data
+    /// that is given already encoded (the data of a JPEG or a PNG file) is copied as it is.
+    pub fn enable_compression(self) -> Self {
+        self.enable_compression_with(FlateLevel::Default)
+    }
+
+    /// Compresses the streams with Flate at `level`: a bigger effort is slower for a smaller file.
+    pub fn enable_compression_with(mut self, level: FlateLevel) -> Self {
+        self.compression = Some(level);
         self
     }
 
-    /// Does not compress the streams, which makes the file readable in a text editor and bigger.
-    pub fn without_compression(mut self) -> Self {
-        self.options.compress_streams = Choice::Off;
-        self
+    /// The configuration of the profile, for `DocumentContext::new`.
+    pub fn config(self) -> WriterConfig {
+        WriterConfig {
+            version: V::VERSION,
+            pdfa: S::PDFA,
+            resolved: Resolved {
+                ascii_only: E::ASCII,
+                object_streams: self.object_streams,
+                // object streams need the cross-reference stream
+                xref_streams: self.xref_streams || self.object_streams,
+                compression: self.compression,
+            },
+        }
     }
 
-    /// Writes the document to `writer`.
-    pub fn build<'a, W: std::io::Write + 'a>(self, writer: W) -> std::io::Result<DocumentContext<'a>> {
-        let mut context = DocumentContext::with_writer(writer, V::VERSION)?;
-        if let Some(part) = S::PDFA {
-            context.set_pdfa(part)?;
-        }
-        let mut options = self.options;
-        if E::ASCII {
-            options.ascii_only = Choice::On;
-        }
-        // the options of a profile are allowed by its types, so this does not fail
-        context.set_options(options)?;
-        Ok(context)
+    /// A document written to `writer` with the configuration of the profile.
+    pub fn build<'a, W: std::io::Write + 'a>(self, writer: W) -> DocumentContext<'a> {
+        DocumentContext::new(writer, self.config())
+    }
+}
+
+impl<V: AtLeast15, S: AllowsXrefStreams, E: AllowsBinary> OutputProfile<V, S, E> {
+    /// Writes the cross-reference information as a stream instead of a table, which is smaller
+    /// (and is binary). PDF 1.5 and later, not PDF/A-1, not in an ASCII-only file.
+    pub fn enable_xref_streams(mut self) -> Self {
+        self.xref_streams = true;
+        self
     }
 }
 
 impl<V: AtLeast15, S: AllowsObjectStreams, E: AllowsBinary> OutputProfile<V, S, E> {
-    /// Always uses object streams (the default is to use them where the profile allows).
-    pub fn force_object_streams(mut self) -> Self {
-        self.options.object_streams = Choice::On;
+    /// Stores small objects in object streams, which makes the file smaller; this writes a
+    /// cross-reference stream as well, as the object streams need it. (PDF 1.5 and later, not
+    /// PDF/A-1, not in an ASCII-only file.)
+    pub fn enable_object_streams(mut self) -> Self {
+        self.object_streams = true;
         self
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::standard::*;
     use super::*;
 
-    fn context(version: Version) -> DocumentContext<'static> {
-        DocumentContext::with_writer(Vec::new(), version).unwrap()
+    fn context<V: PdfVersion, S: Standard>() -> DocumentContext<'static> {
+        OutputProfile::<V, S>::new().build(Vec::new())
     }
 
     fn error(result: std::io::Result<()>) -> ConformanceError {
@@ -644,8 +666,32 @@ mod tests {
     }
 
     #[test]
+    fn the_newer_features_need_their_version() {
+        use crate::viewer_preferences::{Duplex, PrintScaling, ViewerPreferences};
+        let scaling = ViewerPreferences { print_scaling: Some(PrintScaling::None), ..Default::default() };
+        let duplex = ViewerPreferences { duplex: Some(Duplex::Simplex), ..Default::default() };
+        let old = ViewerPreferences { fit_window: Some(true), ..Default::default() };
+        let mut v14 = context::<V14, NoStandard>();
+        v14.set_viewer_preferences(old.clone()).unwrap();
+        assert!(v14.set_viewer_preferences(scaling.clone()).is_err());
+        assert!(v14.require(Feature::SixteenBitImages).is_err());
+        assert!(v14.require(Feature::IccProfileV4).is_err());
+        let mut v16 = context::<V16, NoStandard>();
+        v16.set_viewer_preferences(scaling).unwrap();
+        assert!(v16.set_viewer_preferences(duplex.clone()).is_err());
+        v16.require(Feature::SixteenBitImages).unwrap();
+        v16.require(Feature::IccProfileV4).unwrap();
+        context::<V17, NoStandard>().set_viewer_preferences(duplex).unwrap();
+        // PDF/A-1 does not allow an ICC profile of version 4, 16-bit images are not forbidden by it
+        let pdfa1 = context::<V17, Pdfa1b>();
+        assert!(matches!(error(pdfa1.require(Feature::IccProfileV4)), ConformanceError::PdfA { .. }));
+        pdfa1.require(Feature::SixteenBitImages).unwrap();
+        context::<V17, Pdfa2b>().require(Feature::IccProfileV4).unwrap();
+    }
+
+    #[test]
     fn nothing_is_required_of_a_plain_pdf_17() {
-        let context = context(Version::Pdf1_7);
+        let context = context::<V17, NoStandard>();
         context.require(Feature::Transparency).unwrap();
         context.require(Feature::ObjectStreams).unwrap();
         context.require(Feature::UnembeddedFont).unwrap();
@@ -653,106 +699,144 @@ mod tests {
 
     #[test]
     fn the_version_gates_the_features() {
-        let context = context(Version::Pdf1_4);
+        let context = context::<V14, NoStandard>();
         context.require(Feature::Transparency).unwrap();
         assert!(matches!(error(context.require(Feature::ObjectStreams)), ConformanceError::Version { .. }));
-        assert!(!context.object_streams(), "object streams are off before PDF 1.5");
     }
 
     #[test]
     fn pdfa1_forbids_transparency_and_object_streams() {
-        let mut context = context(Version::Pdf1_7);
-        context.set_pdfa(PdfAPart::Part1).unwrap();
+        let context = context::<V17, Pdfa1b>();
         assert!(!context.object_streams());
         assert!(matches!(error(context.require(Feature::Transparency)), ConformanceError::PdfA { part: PdfAPart::Part1, .. }));
         assert!(context.require(Feature::ObjectStreams).is_err());
+        assert_eq!(context.pdfa_level(), Some(PdfALevel::Pdfa1b));
     }
 
     #[test]
     fn pdfa2_allows_transparency() {
-        let mut context = context(Version::Pdf1_7);
-        context.set_pdfa(PdfAPart::Part2).unwrap();
-        assert!(context.object_streams());
+        let context = context::<V17, Pdfa2b>();
         context.require(Feature::Transparency).unwrap();
         context.require(Feature::ObjectStreams).unwrap();
     }
 
     #[test]
-    fn every_pdfa_part_forbids_unembedded_fonts() {
-        for part in [PdfAPart::Part1, PdfAPart::Part2, PdfAPart::Part3] {
-            let mut context = context(Version::Pdf1_7);
-            context.set_pdfa(part).unwrap();
-            assert!(context.require(Feature::UnembeddedFont).is_err(), "{part}");
-        }
+    fn every_pdfa_level_forbids_unembedded_fonts() {
+        assert!(context::<V17, Pdfa1a>().require(Feature::UnembeddedFont).is_err());
+        assert!(context::<V17, Pdfa2u>().require(Feature::UnembeddedFont).is_err());
+        assert!(context::<V17, Pdfa3b>().require(Feature::UnembeddedFont).is_err());
     }
 
-    #[test]
-    fn auto_follows_the_document_and_explicit_choices_are_checked() {
-        let mut context = context(Version::Pdf1_7);
-        assert!(context.object_streams());
-        context.set_options(WriteOptions::default().with_object_streams(Choice::Off)).unwrap();
-        assert!(!context.object_streams());
-        // an explicit `On` that the part does not allow is refused, and nothing changes
-        context.set_options(WriteOptions::default().with_object_streams(Choice::On)).unwrap();
-        let before = context.options();
-        assert!(context.set_pdfa(PdfAPart::Part1).is_err());
-        assert_eq!(context.pdfa(), None);
-        assert_eq!(context.options(), before);
-        assert!(context.object_streams());
-        // the same in the other order
-        let mut context = self::context(Version::Pdf1_7);
-        context.set_pdfa(PdfAPart::Part1).unwrap();
-        assert!(matches!(
-            error(context.set_options(WriteOptions::default().with_object_streams(Choice::On))),
-            ConformanceError::PdfA { feature: Feature::ObjectStreams, .. }
-        ));
-        assert!(!context.object_streams());
-    }
-
-    #[test]
-    fn the_pdfa_part_can_be_changed_and_auto_follows() {
-        let mut context = context(Version::Pdf1_7);
-        context.set_pdfa(PdfAPart::Part1).unwrap();
-        assert!(!context.object_streams());
-        context.set_pdfa(PdfAPart::Part2).unwrap();
-        assert!(context.object_streams());
-    }
-
-    /// The traits say what `Feature::check` says, for every version and standard.
+    /// The traits say what `Feature::check` says, for every version, standard and encoding.
     #[test]
     fn the_capability_traits_follow_the_rules() {
         fn allowed<V: PdfVersion, S: Standard>() -> bool {
-            Feature::ObjectStreams.check(V::VERSION, S::PDFA).is_ok()
+            Feature::ObjectStreams.check(V::VERSION, S::PDFA.map(PdfALevel::part)).is_ok()
         }
         fn version_allows<V: AtLeast15>() {
             assert!(Feature::ObjectStreams.min_version() <= V::VERSION);
         }
         fn standard_allows<S: AllowsObjectStreams>() {
             assert!(allowed::<V17, S>());
+            assert!(Feature::XrefStreams.check(V17::VERSION, S::PDFA.map(PdfALevel::part)).is_ok());
         }
-        // every version and standard is in one of the two lists
+        fn standard_forbids<S: Standard>() {
+            assert!(!allowed::<V17, S>());
+            assert!(Feature::XrefStreams.check(V17::VERSION, S::PDFA.map(PdfALevel::part)).is_err());
+        }
         version_allows::<V15>();
         version_allows::<V16>();
         version_allows::<V17>();
         assert!(Feature::ObjectStreams.min_version() > V14::VERSION);
         standard_allows::<NoStandard>();
-        standard_allows::<PdfA2>();
-        standard_allows::<PdfA3>();
-        assert!(!allowed::<V17, PdfA1>());
-        // a rung of the ladder is the version it is named for
+        standard_allows::<Pdfa2a>();
+        standard_allows::<Pdfa2b>();
+        standard_allows::<Pdfa2u>();
+        standard_allows::<Pdfa3a>();
+        standard_allows::<Pdfa3b>();
+        standard_allows::<Pdfa3u>();
+        standard_forbids::<Pdfa1a>();
+        standard_forbids::<Pdfa1b>();
         assert_eq!(V15::VERSION, Version::Pdf1_5);
         assert_eq!(V17::VERSION, Version::Pdf1_7);
     }
 
+    /// `recommended` enables object streams exactly where the method that enables them exists.
     #[test]
-    fn a_profile_makes_the_document_of_its_types() {
-        let context = OutputProfile::<V17, PdfA1>::new().build(Vec::new()).unwrap();
-        assert_eq!(context.pdfa(), Some(PdfAPart::Part1));
-        assert!(!context.object_streams());
-        let context = OutputProfile::<V17>::new().without_object_streams().build(Vec::new()).unwrap();
-        assert!(!context.object_streams());
-        assert!(OutputProfile::<V17>::new().build(Vec::new()).unwrap().object_streams());
-        assert!(!OutputProfile::<V14>::new().build(Vec::new()).unwrap().object_streams());
-        assert!(OutputProfile::<V15, PdfA3>::new().force_object_streams().build(Vec::new()).unwrap().object_streams());
+    fn the_recommended_profile_is_what_the_types_allow() {
+        fn recommended<V: PdfVersion, S: Standard, E: Encoding>() -> WriterConfig {
+            let config = OutputProfile::<V, S, E>::recommended().config();
+            assert!(config.compression().is_some());
+            config
+        }
+        fn supported<V: AtLeast15, S: AllowsObjectStreams, E: AllowsBinary>() {
+            let enabled = OutputProfile::<V, S, E>::new().enable_object_streams().enable_compression().config();
+            assert_eq!(recommended::<V, S, E>(), enabled);
+        }
+        fn unsupported<V: PdfVersion, S: Standard, E: Encoding>() {
+            assert!(!recommended::<V, S, E>().object_streams());
+        }
+        supported::<V15, NoStandard, Binary>();
+        supported::<V17, Pdfa2b, Binary>();
+        supported::<V16, Pdfa3u, Binary>();
+        unsupported::<V14, NoStandard, Binary>();
+        unsupported::<V17, Pdfa1b, Binary>();
+        unsupported::<V17, Pdfa1a, Binary>();
+        unsupported::<V17, NoStandard, AsciiOnly>();
+        unsupported::<V17, Pdfa2b, AsciiOnly>();
+    }
+
+    #[test]
+    fn a_new_profile_has_no_optional_feature() {
+        let config = OutputProfile::<V17>::new().config();
+        assert!(!config.object_streams() && !config.xref_streams() && config.compression().is_none() && !config.ascii_only());
+        assert_eq!(config.version(), Version::Pdf1_7);
+        assert_eq!(config.pdfa_level(), None);
+    }
+
+    #[test]
+    fn enabled_features_are_in_the_configuration() {
+        let config = OutputProfile::<V15, Pdfa3b>::new().enable_object_streams().enable_compression().config();
+        assert!(config.object_streams() && config.xref_streams() && config.compression().is_some());
+        assert_eq!(config.pdfa_level(), Some(PdfALevel::Pdfa3b));
+        let config = OutputProfile::<V17, NoStandard, AsciiOnly>::new().enable_compression().config();
+        assert!(config.ascii_only() && config.compression().is_some() && !config.object_streams());
+        assert!(!OutputProfile::<V17, Pdfa1b>::new().enable_compression().config().object_streams());
+    }
+
+    /// Whatever a profile enables, its configuration passes the rules.
+    #[test]
+    fn the_configuration_of_a_profile_is_always_allowed() {
+        fn check<V: AtLeast15, S: AllowsObjectStreams>() {
+            let config = OutputProfile::<V, S>::new().enable_object_streams().config();
+            Feature::ObjectStreams.check(config.version(), config.pdfa_level().map(PdfALevel::part)).unwrap();
+            assert!(config.object_streams());
+        }
+        check::<V15, NoStandard>();
+        check::<V17, Pdfa2b>();
+        check::<V16, Pdfa3u>();
+    }
+
+    #[test]
+    fn xref_streams_can_be_on_without_object_streams() {
+        let config = OutputProfile::<V15>::new().enable_xref_streams().config();
+        assert!(config.xref_streams() && !config.object_streams());
+        // object streams bring the cross-reference stream with them
+        let config = OutputProfile::<V15>::new().enable_object_streams().config();
+        assert!(config.xref_streams() && config.object_streams());
+        assert!(!OutputProfile::<V17>::new().config().xref_streams());
+        assert!(!OutputProfile::<V17, Pdfa1b>::recommended().config().xref_streams());
+        assert!(!OutputProfile::<V17, NoStandard, AsciiOnly>::recommended().config().xref_streams());
+        assert!(!OutputProfile::<V14>::recommended().config().xref_streams());
+        assert!(OutputProfile::<V17>::recommended().config().xref_streams());
+    }
+
+    #[test]
+    fn the_compression_level_is_in_the_configuration() {
+        use crate::stream::StreamFilter;
+        assert_eq!(OutputProfile::<V17>::new().enable_compression().config().compression(), Some(FlateLevel::Default));
+        let context = OutputProfile::<V17>::new().enable_compression_with(FlateLevel::Best).build(Vec::new());
+        assert_eq!(context.stream_filter(), Some(StreamFilter::Deflate(FlateLevel::Best)));
+        assert_eq!(OutputProfile::<V17>::recommended().config().compression(), Some(FlateLevel::Default));
     }
 }

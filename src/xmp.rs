@@ -2,7 +2,7 @@
 //! standards that the file claims: PDF/A (`pdfaid`, ISO 19005) and PDF/UA (`pdfuaid`, ISO 14289).
 //!
 //! `DocumentContext::set_xmp` writes the packet with the PDF/A level that the context was
-//! given by `set_pdfa_level`, so the claim that the file makes is the one that the writer kept
+//! given by `DocumentContext::new`, so the claim that the file makes is the one that the writer kept
 //! to. `set_metadata` takes a packet that the caller made.
 
 use std::fmt::Write as _;
@@ -206,6 +206,7 @@ mod tests {
         assert!("4b".parse::<PdfALevel>().is_err());
         assert!("2bb".parse::<PdfALevel>().is_err());
         assert!("2".parse::<PdfALevel>().is_err());
-        assert!(PdfALevel::new(PdfAPart::Part1, PdfAConformance::U).is_err());
+        assert_eq!(PdfALevel::Pdfa2b.part(), PdfAPart::Part2);
+        const _: () = assert!(matches!(PdfALevel::Pdfa3u.conformance(), PdfAConformance::U));
     }
 }

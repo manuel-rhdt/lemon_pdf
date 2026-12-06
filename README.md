@@ -29,11 +29,12 @@ tagged-PDF structure trees, XMP metadata and output intents.
 
 ```rust
 use lemon_pdf::pagetree::Page;
-use lemon_pdf::{DocumentContext, Version};
+use lemon_pdf::conformance::{OutputProfile, V17};
+use lemon_pdf::{DocumentContext };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut buffer = Vec::new();
-    let mut context = DocumentContext::with_writer(&mut buffer, Version::Pdf1_7)?;
+    let mut context = OutputProfile::<V17>::recommended().build(&mut buffer);
     let mut page = Page::new();
     page.add_content(&mut context, |_page| Ok(()))?;
     context.add_page(page)?;
@@ -45,15 +46,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 See `examples/` for text, graphics, shadings and soft masks.
 
-## Output choices
+## Output profiles
 
-How a file is written, without changing what it says, is set with `WriteOptions`
-(`DocumentContext::set_options`) or, when the profile is known at compile time,
-with `OutputProfile<Version, Standard, Encoding>`: object streams, compression of
-streams, and ASCII-only output (every stream in base 85, no binary marker,
-no object or cross-reference streams). An option that the version or the
-standard does not allow is an error when it is set; with `OutputProfile` it does
-not compile.
+How a file is written is chosen with an `OutputProfile<Version, Standard, Encoding>`, whose
+types are the version of PDF (`V14`..`V17`), the level of PDF/A (`standard::Pdfa2b`, ...) and
+the encoding (`Binary` or `AsciiOnly`: every stream in base 85, no binary marker, no object or
+cross-reference streams). A new profile has no optional feature on, and `recommended()` has the
+ones that its types allow (compressed streams, object streams). Features are switched on
+with methods (`enable_compression`, `enable_compression_with(FlateLevel)`,
+`enable_xref_streams`, `enable_object_streams`) that only exist for the profiles that support
+them: cross-reference streams and object streams (which bring the former with them) need PDF
+1.5, not PDF/A-1 and a binary file, so for the others the call does not compile. The profile's `config()` has no type parameters
+(`WriterConfig`), says which features are on, and is the only way to make the configuration
+that `DocumentContext::new` takes. A program that learns the level when it runs matches on it
+and makes the profile of each case.
 
 ## Fonts
 

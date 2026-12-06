@@ -11,7 +11,7 @@ use encoding_rs::WINDOWS_1252;
 use flate2::read::ZlibDecoder;
 use lopdf::{Document, Object, ObjectId};
 
-use lemon_pdf::conformance::{Choice, WriteOptions};
+use lemon_pdf::conformance::{OutputProfile, V17};
 use lemon_pdf::annotation::{Annotation, LinkAction, LinkAnnotation, UriAction};
 use lemon_pdf::font::builtin::BuiltInFont;
 use lemon_pdf::form::TransparencyGroup;
@@ -32,7 +32,7 @@ use lemon_pdf::structure_tree::{
 };
 use lemon_pdf::content::{ColorOperand, PageContext};
 use lemon_pdf::resources::XObjectKey;
-use lemon_pdf::{DocumentContext, Matrix, Page, Pt, Version};
+use lemon_pdf::{DocumentContext, Matrix, Page, Pt};
 
 /// Paints an image into the rectangle with the lower left corner (`x`, `y`): the image is
 /// painted into the unit square.
@@ -52,19 +52,16 @@ fn draw_image(
 
 const MODES: [bool; 2] = [true, false];
 
-/// Builds a document in memory. `object_streams` selects the cross-reference mode.
-fn build(object_streams: bool, fill: impl FnOnce(&mut DocumentContext<'_>)) -> Vec<u8> {
+/// Builds a document in memory. `object_streams` selects the cross-reference mode, and the streams
+/// are compressed if `compressed` (the tests read them when they are not).
+fn build_with(object_streams: bool, compressed: bool, fill: impl FnOnce(&mut DocumentContext<'_>)) -> Vec<u8> {
     let mut output = Vec::new();
     {
-        let mut context = DocumentContext::with_writer(&mut output, Version::Pdf1_7).unwrap();
-        context
-            .set_options(
-                WriteOptions::default()
-                    .with_object_streams(if object_streams { Choice::On } else { Choice::Off })
-                    // the tests read the streams unless they ask for compression
-                    .with_compression(Choice::Off),
-            )
-            .unwrap();
+        let profile = OutputProfile::<V17>::new();
+        let profile = if compressed { profile.enable_compression() } else { profile };
+        let profile = if object_streams { profile.enable_object_streams() } else { profile };
+        let mut context = profile.build(&mut output);
+        assert_eq!(context.object_streams(), object_streams);
         fill(&mut context);
         context.finish().unwrap();
     }
@@ -76,7 +73,16 @@ fn build_and_load(
     object_streams: bool,
     fill: impl FnOnce(&mut DocumentContext<'_>),
 ) -> (Vec<u8>, Document) {
-    let bytes = build(object_streams, fill);
+    build_and_load_with(object_streams, false, fill)
+}
+
+/// Like `build_and_load`, with the streams compressed if `compressed`.
+fn build_and_load_with(
+    object_streams: bool,
+    compressed: bool,
+    fill: impl FnOnce(&mut DocumentContext<'_>),
+) -> (Vec<u8>, Document) {
+    let bytes = build_with(object_streams, compressed, fill);
     check_xref(&bytes);
     let document = Document::load_mem(&bytes).unwrap_or_else(|err| {
         panic!(
@@ -87,12 +93,6 @@ fn build_and_load(
         )
     });
     (bytes, document)
-}
-
-/// Compresses the streams that are written from now on (or not).
-fn compress(context: &mut DocumentContext<'_>, compress: bool) {
-    let options = context.options().with_compression(if compress { Choice::On } else { Choice::Off });
-    context.set_options(options).unwrap();
 }
 
 fn add_text_page(context: &mut DocumentContext<'_>, text: &str) {
@@ -123,8 +123,7 @@ fn file_id(bytes: &[u8]) -> String {
 #[test]
 fn the_same_document_is_written_to_the_same_bytes() {
     for mode in MODES {
-        let write = |text: &str| build(mode, |context| {
-            compress(context, true);
+        let write = |text: &str| build_with(mode, true, |context| {
             add_text_page(context, text)
         });
         let (first, second) = (write("same"), write("same"));
@@ -402,11 +401,54 @@ fn empty_document_is_valid() {
 }
 
 #[test]
+fn a_cross_reference_stream_without_object_streams_loads() {
+    let mut output = Vec::new();
+    {
+        let mut context = OutputProfile::<V17>::new().enable_xref_streams().build(&mut output);
+        assert!(context.xref_streams() && !context.object_streams());
+        add_text_page(&mut context, "Hello World!");
+        context.finish().unwrap();
+    }
+    check_xref(&output);
+    let text = String::from_utf8_lossy(&output);
+    assert!(text.contains("/Type /XRef") && !text.contains("/ObjStm"), "{text}");
+    let document = Document::load_mem(&output).unwrap();
+    assert!(document.extract_text(&[1]).unwrap().contains("Hello World!"));
+}
+
+#[test]
+fn the_flate_level_changes_the_size_not_the_content() {
+    use lemon_pdf::stream::FlateLevel;
+    let write = |level: FlateLevel| {
+        let mut output = Vec::new();
+        {
+            let mut context = OutputProfile::<V17>::new().enable_compression_with(level).build(&mut output);
+            let mut page = Page::new();
+            page.add_content(&mut context, |page| {
+                for i in 0..2000 {
+                    page.content.rect(Pt(f64::from(i % 97)), Pt(f64::from(i % 31)), Pt(3.0), Pt(f64::from(i % 7)))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            context.add_page(page).unwrap();
+            context.finish().unwrap();
+        }
+        output
+    };
+    let (fast, default, best) = (write(FlateLevel::Fast), write(FlateLevel::Default), write(FlateLevel::Best));
+    assert!(best.len() <= default.len() && default.len() <= fast.len(), "{} {} {}", fast.len(), default.len(), best.len());
+    assert!(best.len() < fast.len());
+    for pdf in [&fast, &default, &best] {
+        Document::load_mem(pdf).unwrap();
+    }
+}
+
+#[test]
 fn text_page_round_trips() {
     for &mode in &MODES {
         for &filter in &[false, true] {
-            let (_, document) = build_and_load(mode, |context| {
-                compress(context, filter);
+            let (_, document) = build_and_load_with(mode, filter, |context| {
                 add_text_page(context, "Hello World!")
             });
             let text = document.extract_text(&[1]).unwrap();
@@ -1188,7 +1230,7 @@ fn a_png_in_an_ascii_only_file_has_two_filters_and_matching_parameters() {
     let mut buffer = Vec::new();
     let reference;
     {
-        let mut context = OutputProfile::<V17, lemon_pdf::conformance::NoStandard, AsciiOnly>::new().build(&mut buffer).unwrap();
+        let mut context = OutputProfile::<V17, lemon_pdf::conformance::NoStandard, AsciiOnly>::new().build(&mut buffer);
         reference = context.write_image(Image::from_png(&png).unwrap()).unwrap();
         context.finish().unwrap();
     }
@@ -1397,7 +1439,7 @@ fn viewer_preferences_are_written_entry_by_entry() {
         assert!(preferences.get(b"ViewArea").is_err());
 
         let (_, document) = build_and_load(mode, |context| {
-            context.set_viewer_preferences(ViewerPreferences { fit_window: Some(true), ..Default::default() })
+            context.set_viewer_preferences(ViewerPreferences { fit_window: Some(true), ..Default::default() }).unwrap()
         });
         let preferences = document.catalog().unwrap().get(b"ViewerPreferences").unwrap();
         let preferences = document.dereference(preferences).unwrap().1.as_dict().unwrap();
@@ -1412,8 +1454,7 @@ fn output_intents_embed_their_profile() {
 
     for &mode in &MODES {
         for &filter in &[false, true] {
-            let (_, document) = build_and_load(mode, |context| {
-                compress(context, filter);
+            let (_, document) = build_and_load_with(mode, filter, |context| {
                 context
                     .add_output_intent(
                         OutputIntentDesc {
@@ -1501,8 +1542,7 @@ fn color_spaces_of_every_kind_are_resources() {
     use lemon_pdf::object::Precise;
 
     for &mode in &MODES {
-        let (_, document) = build_and_load(mode, |context| {
-            compress(context, true);
+        let (_, document) = build_and_load_with(mode, true, |context| {
             let profile = context.write_icc_profile(lemon_pdf::icc::display_p3_profile(), 3).unwrap();
             let mut page = Page::new();
             page.add_content(context, |page| {

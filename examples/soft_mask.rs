@@ -25,12 +25,13 @@ use lemon_pdf::image::ColorSpace;
 use lemon_pdf::pagetree::{MediaBox, Page};
 use lemon_pdf::shading::{AxialShading, ColorStop, Gradient, Gray, Point, Rgb};
 use lemon_pdf::content::ColorOperand;
-use lemon_pdf::{DocumentContext, Pt, Version};
+use lemon_pdf::conformance::{OutputProfile, V17};
+use lemon_pdf::Pt;
 
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create("soft_mask.pdf")?);
-    let mut context = DocumentContext::with_writer(&mut file, Version::Pdf1_7)?;
+    let mut context = OutputProfile::<V17>::recommended().build(&mut file);
 
     // the mask: opaque on the left, transparent on the right
     let fade = Gradient::new(&[ColorStop::new(0.0, Gray(1.0)), ColorStop::new(1.0, Gray(0.0))])?
