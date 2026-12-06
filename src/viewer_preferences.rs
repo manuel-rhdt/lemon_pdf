@@ -92,17 +92,35 @@ pub struct ViewerPreferences {
 impl ViewerPreferences {
     /// The features that these preferences use (see `DocumentContext::require`): entries from
     /// PDF 1.5 on are not allowed in older files.
+    ///
+    /// Every field is named here, without `..`, so that a new entry does not compile until it
+    /// is given the feature (or none) that it needs.
     pub fn features(&self) -> Vec<crate::conformance::Feature> {
         use crate::conformance::Feature;
+        let ViewerPreferences {
+            hide_toolbar: _,
+            hide_menubar: _,
+            hide_window_ui: _,
+            fit_window: _,
+            center_window: _,
+            display_doc_title: _,
+            non_full_screen_page_mode: _,
+            direction: _,
+            view_area: _,
+            view_clip: _,
+            print_area: _,
+            print_clip: _,
+            print_scaling,
+            duplex,
+            pick_tray_by_pdf_size,
+            print_page_range,
+            num_copies,
+        } = self;
         let mut features = Vec::new();
-        if self.print_scaling.is_some() {
+        if print_scaling.is_some() {
             features.push(Feature::ViewerPrintScaling);
         }
-        if self.duplex.is_some()
-            || self.pick_tray_by_pdf_size.is_some()
-            || self.print_page_range.is_some()
-            || self.num_copies.is_some()
-        {
+        if duplex.is_some() || pick_tray_by_pdf_size.is_some() || print_page_range.is_some() || num_copies.is_some() {
             features.push(Feature::ViewerPrintOptions);
         }
         features
