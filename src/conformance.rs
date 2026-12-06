@@ -264,13 +264,13 @@ pub(crate) struct Resolved {
 /// it does for every case: a `match` that makes the profile of each level, which the compiler
 /// checks to be complete.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct OutputConfig {
+pub struct WriterConfig {
     version: Version,
     pdfa: Option<PdfALevel>,
     resolved: Resolved,
 }
 
-impl OutputConfig {
+impl WriterConfig {
     /// The version of the file.
     pub fn version(&self) -> Version {
         self.version
@@ -302,7 +302,7 @@ impl<'a> DocumentContext<'a> {
     /// version or its level of PDF/A do not allow are errors. This does not write anything (the
     /// XMP metadata and the output intent are the caller's: see `set_xmp` and
     /// `add_output_intent`).
-    pub fn new<W: 'a + std::io::Write>(writer: W, config: OutputConfig) -> Self {
+    pub fn new<W: 'a + std::io::Write>(writer: W, config: WriterConfig) -> Self {
         let mut context = Self::from_writer(writer, config.version);
         context.resolved = config.resolved;
         context.pdfa = config.pdfa.map(PdfALevel::part);
@@ -478,7 +478,7 @@ pub trait AllowsBinary: Encoding {}
 impl AllowsBinary for Binary {}
 
 /// The settings of a document that decide what it may have, as types, and the features that are
-/// switched on within them. This is the only way to make an [`OutputConfig`], so a document is
+/// switched on within them. This is the only way to make an [`WriterConfig`], so a document is
 /// always written with a configuration that is valid.
 ///
 /// A new profile has no optional feature on ([`recommended`](Self::recommended) has the ones that
@@ -511,7 +511,7 @@ impl AllowsBinary for Binary {}
 /// ```
 ///
 /// [`config`](Self::config) has no type parameters, so the types do not spread through the rest
-/// of the API; it says which features are on (`OutputConfig::object_streams` and the like).
+/// of the API; it says which features are on (`WriterConfig::object_streams` and the like).
 ///
 /// The PDF/A levels have rules that are not about the features that are checked here (the XMP
 /// metadata, the output intent); the profile does not write those.
@@ -552,8 +552,8 @@ impl<V: PdfVersion, S: Standard, E: Encoding> OutputProfile<V, S, E> {
     }
 
     /// The configuration of the profile, for `DocumentContext::new`.
-    pub fn config(self) -> OutputConfig {
-        OutputConfig {
+    pub fn config(self) -> WriterConfig {
+        WriterConfig {
             version: V::VERSION,
             pdfa: S::PDFA,
             resolved: Resolved {
@@ -665,7 +665,7 @@ mod tests {
     /// `recommended` enables object streams exactly where the method that enables them exists.
     #[test]
     fn the_recommended_profile_is_what_the_types_allow() {
-        fn recommended<V: PdfVersion, S: Standard, E: Encoding>() -> OutputConfig {
+        fn recommended<V: PdfVersion, S: Standard, E: Encoding>() -> WriterConfig {
             let config = OutputProfile::<V, S, E>::recommended().config();
             assert!(config.compress_streams());
             config

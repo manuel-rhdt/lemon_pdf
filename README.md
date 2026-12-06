@@ -56,7 +56,7 @@ ones that its types allow (compressed streams, object streams). Features are swi
 with methods (`enable_compression`, `enable_object_streams`) that only exist for the profiles
 that support them: object streams need PDF 1.5, not PDF/A-1 and a binary file, so for the
 others the call does not compile. The profile's `config()` has no type parameters
-(`OutputConfig`), says which features are on, and is the only way to make the configuration
+(`WriterConfig`), says which features are on, and is the only way to make the configuration
 that `DocumentContext::new` takes. A program that learns the level when it runs matches on it
 and makes the profile of each case.
 
