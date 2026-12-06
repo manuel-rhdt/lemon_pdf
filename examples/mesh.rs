@@ -50,7 +50,7 @@ fn boundary(x: f64, y: f64) -> [Point; 12] {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create("mesh.pdf")?);
-    let mut context = OutputProfile::<V17>::new().enable_compression().enable_object_streams().build(&mut file);
+    let mut context = OutputProfile::<V17>::recommended().build(&mut file);
 
     // a strip of three triangles and a fan
     let triangles = FreeFormMesh::new([

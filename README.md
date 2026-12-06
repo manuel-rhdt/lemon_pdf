@@ -34,7 +34,7 @@ use lemon_pdf::{DocumentContext };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut buffer = Vec::new();
-    let mut context = OutputProfile::<V17>::new().enable_compression().enable_object_streams().build(&mut buffer);
+    let mut context = OutputProfile::<V17>::recommended().build(&mut buffer);
     let mut page = Page::new();
     page.add_content(&mut context, |_page| Ok(()))?;
     context.add_page(page)?;
@@ -51,7 +51,8 @@ See `examples/` for text, graphics, shadings and soft masks.
 How a file is written is chosen with an `OutputProfile<Version, Standard, Encoding>`, whose
 types are the version of PDF (`V14`..`V17`), the level of PDF/A (`standard::Pdfa2b`, ...) and
 the encoding (`Binary` or `AsciiOnly`: every stream in base 85, no binary marker, no object or
-cross-reference streams). A new profile has no optional feature on. Features are switched on
+cross-reference streams). A new profile has no optional feature on, and `recommended()` has the
+ones that its types allow (compressed streams, object streams). Features are switched on
 with methods (`enable_compression`, `enable_object_streams`) that only exist for the profiles
 that support them: object streams need PDF 1.5, not PDF/A-1 and a binary file, so for the
 others the call does not compile. The profile's `config()` has no type parameters

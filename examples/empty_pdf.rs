@@ -33,7 +33,7 @@ use lemon_pdf::Pt;
 fn main() -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create("testpdf.pdf")?);
 
-    let mut context = OutputProfile::<V17>::new().enable_compression().enable_object_streams().build(&mut file);
+    let mut context = OutputProfile::<V17>::recommended().build(&mut file);
 
     let mut page = Page::new();
     page.add_content(&mut context, |page_context| {

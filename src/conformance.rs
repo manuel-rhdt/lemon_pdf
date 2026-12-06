@@ -481,7 +481,8 @@ impl AllowsBinary for Binary {}
 /// switched on within them. This is the only way to make an [`OutputConfig`], so a document is
 /// always written with a configuration that is valid.
 ///
-/// A new profile has no optional feature on. A feature is enabled with a method that only exists
+/// A new profile has no optional feature on ([`recommended`](Self::recommended) has the ones that
+/// its types allow). A feature is enabled with a method that only exists
 /// for the profiles that support it, so asking for what the version, the standard or the encoding
 /// do not allow does not compile:
 ///
@@ -530,6 +531,16 @@ impl<V: PdfVersion, S: Standard, E: Encoding> Default for OutputProfile<V, S, E>
 impl<V: PdfVersion, S: Standard, E: Encoding> OutputProfile<V, S, E> {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The recommended profile: compressed streams, and object streams where the version, the
+    /// standard and the encoding allow them. It is what most programs want; the features that it
+    /// switches on can grow with the crate, so use `new` and the `enable_` methods for a file whose
+    /// bytes must not change with an update.
+    pub fn recommended() -> Self {
+        let object_streams =
+            !E::ASCII && Feature::ObjectStreams.check(V::VERSION, S::PDFA.map(PdfALevel::part)).is_ok();
+        OutputProfile { object_streams, compression: true, profile: std::marker::PhantomData }
     }
 
     /// Compresses the streams with Flate (every version, standard and encoding allows it; in an
@@ -649,6 +660,31 @@ mod tests {
         standard_forbids::<Pdfa1b>();
         assert_eq!(V15::VERSION, Version::Pdf1_5);
         assert_eq!(V17::VERSION, Version::Pdf1_7);
+    }
+
+    /// `recommended` enables object streams exactly where the method that enables them exists.
+    #[test]
+    fn the_recommended_profile_is_what_the_types_allow() {
+        fn recommended<V: PdfVersion, S: Standard, E: Encoding>() -> OutputConfig {
+            let config = OutputProfile::<V, S, E>::recommended().config();
+            assert!(config.compress_streams());
+            config
+        }
+        fn supported<V: AtLeast15, S: AllowsObjectStreams, E: AllowsBinary>() {
+            let enabled = OutputProfile::<V, S, E>::new().enable_object_streams().enable_compression().config();
+            assert_eq!(recommended::<V, S, E>(), enabled);
+        }
+        fn unsupported<V: PdfVersion, S: Standard, E: Encoding>() {
+            assert!(!recommended::<V, S, E>().object_streams());
+        }
+        supported::<V15, NoStandard, Binary>();
+        supported::<V17, Pdfa2b, Binary>();
+        supported::<V16, Pdfa3u, Binary>();
+        unsupported::<V14, NoStandard, Binary>();
+        unsupported::<V17, Pdfa1b, Binary>();
+        unsupported::<V17, Pdfa1a, Binary>();
+        unsupported::<V17, NoStandard, AsciiOnly>();
+        unsupported::<V17, Pdfa2b, AsciiOnly>();
     }
 
     #[test]
