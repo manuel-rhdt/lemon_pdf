@@ -267,10 +267,16 @@ pub(crate) struct Resolved {
 pub struct OutputConfig {
     version: Version,
     pdfa: Option<PdfALevel>,
+    preferences: Preferences,
     resolved: Resolved,
 }
 
 impl OutputConfig {
+    /// What the profile was asked to prefer.
+    pub fn preferences(&self) -> Preferences {
+        self.preferences
+    }
+
     /// The version of the file.
     pub fn version(&self) -> Version {
         self.version
@@ -286,12 +292,13 @@ impl OutputConfig {
         self.resolved.ascii_only
     }
 
-    /// Whether the objects are stored in object streams (with a cross-reference stream).
+    /// Whether the objects are stored in object streams (with a cross-reference stream): the
+    /// preference, as far as the profile allows it.
     pub fn object_streams(&self) -> bool {
         self.resolved.object_streams
     }
 
-    /// Whether the streams are compressed.
+    /// Whether the streams are compressed: the preference for their encoding.
     pub fn compress_streams(&self) -> bool {
         self.resolved.compress_streams
     }
@@ -305,6 +312,7 @@ impl<'a> DocumentContext<'a> {
     pub fn new<W: 'a + std::io::Write>(writer: W, config: OutputConfig) -> Self {
         let mut context = Self::from_writer(writer, config.version);
         context.resolved = config.resolved;
+        context.preferences = config.preferences;
         context.pdfa = config.pdfa.map(PdfALevel::part);
         context.pdfa_level = config.pdfa;
         context
@@ -313,6 +321,11 @@ impl<'a> DocumentContext<'a> {
     /// The level of PDF/A that the document is written for, if it is.
     pub fn pdfa_level(&self) -> Option<PdfALevel> {
         self.pdfa_level
+    }
+
+    /// What the configuration of the document was asked to prefer.
+    pub fn preferences(&self) -> Preferences {
+        self.preferences
     }
 
     /// The part of PDF/A that the document is written for, if it is.
@@ -467,7 +480,7 @@ impl Encoding for AsciiOnly {
 /// use lemon_pdf::conformance::{standard::Pdfa2b, OutputProfile, V17};
 /// let context = OutputProfile::<V17, Pdfa2b>::new().build(Vec::new());
 /// assert!(context.object_streams());
-/// let context = OutputProfile::<V17, Pdfa2b>::new().without_object_streams().build(Vec::new());
+/// let context = OutputProfile::<V17, Pdfa2b>::new().prefer_object_streams(ObjectStreamPreference::Never).build(Vec::new());
 /// assert!(!context.object_streams());
 /// ```
 ///
@@ -478,23 +491,46 @@ impl Encoding for AsciiOnly {
 /// metadata, the output intent); the profile does not write those.
 #[derive(Debug)]
 pub struct OutputProfile<V: PdfVersion, S: Standard = NoStandard, E: Encoding = Binary> {
-    object_streams: ObjectStreams,
-    compress: bool,
+    preferences: Preferences,
     profile: std::marker::PhantomData<(V, S, E)>,
 }
 
-/// What the profile asks for object streams.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-enum ObjectStreams {
-    /// As the version, the standard and the encoding allow.
-    Auto,
-    /// Never.
-    Off,
+/// Whether to store objects in object streams (with a cross-reference stream).
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash)]
+pub enum ObjectStreamPreference {
+    /// Use them where the version, the standard and the encoding of the profile allow them.
+    #[default]
+    WhenAllowed,
+    /// Never: the file has a cross-reference table, which is readable and a little bigger.
+    Never,
+}
+
+/// How to encode the streams of the file.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash)]
+pub enum StreamEncodingPreference {
+    /// Compress them with Flate. Data that is given already encoded (the data of a JPEG or a PNG
+    /// file) is copied as it is.
+    #[default]
+    Compressed,
+    /// Write them as they are, which makes the file readable in a text editor and bigger. (An
+    /// ASCII-only file still encodes them in base 85.)
+    Uncompressed,
+}
+
+/// What the program prefers about how the file is written, as far as the profile allows it.
+/// A preference is always valid, because it asks for less than the types allow or for what they
+/// do; it is kept in the [`OutputConfig`], next to what the profile comes to
+/// (`OutputConfig::object_streams` and the like).
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Preferences {
+    pub object_streams: ObjectStreamPreference,
+    pub stream_encoding: StreamEncodingPreference,
 }
 
 impl<V: PdfVersion, S: Standard, E: Encoding> Default for OutputProfile<V, S, E> {
     fn default() -> Self {
-        OutputProfile { object_streams: ObjectStreams::Auto, compress: true, profile: std::marker::PhantomData }
+        OutputProfile { preferences: Preferences::default(), profile: std::marker::PhantomData }
     }
 }
 
@@ -503,15 +539,15 @@ impl<V: PdfVersion, S: Standard, E: Encoding> OutputProfile<V, S, E> {
         Self::default()
     }
 
-    /// Never uses object streams, whatever the profile allows.
-    pub fn without_object_streams(mut self) -> Self {
-        self.object_streams = ObjectStreams::Off;
+    /// Sets the preference for object streams.
+    pub fn prefer_object_streams(mut self, preference: ObjectStreamPreference) -> Self {
+        self.preferences.object_streams = preference;
         self
     }
 
-    /// Does not compress the streams, which makes the file readable in a text editor and bigger.
-    pub fn without_compression(mut self) -> Self {
-        self.compress = false;
+    /// Sets the preference for the encoding of the streams.
+    pub fn prefer_stream_encoding(mut self, preference: StreamEncodingPreference) -> Self {
+        self.preferences.stream_encoding = preference;
         self
     }
 
@@ -519,14 +555,18 @@ impl<V: PdfVersion, S: Standard, E: Encoding> OutputProfile<V, S, E> {
     pub fn config(self) -> OutputConfig {
         let ascii_only = E::ASCII;
         let object_streams = !ascii_only
-            && match self.object_streams {
-                ObjectStreams::Off => false,
-                ObjectStreams::Auto => Feature::ObjectStreams.check(V::VERSION, S::PDFA.map(PdfALevel::part)).is_ok(),
+            && match self.preferences.object_streams {
+                ObjectStreamPreference::Never => false,
+                ObjectStreamPreference::WhenAllowed => {
+                    Feature::ObjectStreams.check(V::VERSION, S::PDFA.map(PdfALevel::part)).is_ok()
+                }
             };
+        let compress_streams = self.preferences.stream_encoding == StreamEncodingPreference::Compressed;
         OutputConfig {
             version: V::VERSION,
             pdfa: S::PDFA,
-            resolved: Resolved { ascii_only, object_streams, compress_streams: self.compress },
+            preferences: self.preferences,
+            resolved: Resolved { ascii_only, object_streams, compress_streams },
         }
     }
 
@@ -596,7 +636,7 @@ mod tests {
         fn check<V: PdfVersion, S: Standard, E: Encoding>() {
             let allowed = Feature::ObjectStreams.check(V::VERSION, S::PDFA.map(PdfALevel::part)).is_ok() && !E::ASCII;
             assert_eq!(OutputProfile::<V, S, E>::new().config().object_streams(), allowed);
-            assert!(!OutputProfile::<V, S, E>::new().without_object_streams().config().object_streams());
+            assert!(!OutputProfile::<V, S, E>::new().prefer_object_streams(ObjectStreamPreference::Never).config().object_streams());
         }
         fn each_standard<V: PdfVersion, E: Encoding>() {
             check::<V, NoStandard, E>();
@@ -627,12 +667,22 @@ mod tests {
         assert_eq!(config.pdfa_level(), Some(PdfALevel::Pdfa1b));
         assert!(!config.object_streams());
         assert!(OutputProfile::<V17>::new().config().object_streams());
-        assert!(!OutputProfile::<V17>::new().without_object_streams().config().object_streams());
+        assert!(!OutputProfile::<V17>::new().prefer_object_streams(ObjectStreamPreference::Never).config().object_streams());
         assert!(!OutputProfile::<V14>::new().config().object_streams());
         assert!(OutputProfile::<V15, Pdfa3b>::new().config().object_streams());
         assert!(OutputProfile::<V17, NoStandard, AsciiOnly>::new().config().ascii_only());
         assert!(!OutputProfile::<V17, NoStandard, AsciiOnly>::new().config().object_streams());
         assert!(OutputProfile::<V17>::new().config().compress_streams());
-        assert!(!OutputProfile::<V17>::new().without_compression().config().compress_streams());
+        let config = OutputProfile::<V17>::new()
+            .prefer_stream_encoding(StreamEncodingPreference::Uncompressed)
+            .prefer_object_streams(ObjectStreamPreference::Never)
+            .config();
+        assert!(!config.compress_streams() && !config.object_streams());
+        // the preferences are kept, whatever the profile comes to
+        assert_eq!(config.preferences().stream_encoding, StreamEncodingPreference::Uncompressed);
+        assert_eq!(config.preferences().object_streams, ObjectStreamPreference::Never);
+        let ascii = OutputProfile::<V17, NoStandard, AsciiOnly>::new().config();
+        assert_eq!(ascii.preferences().object_streams, ObjectStreamPreference::WhenAllowed);
+        assert!(!ascii.object_streams());
     }
 }

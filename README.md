@@ -52,10 +52,11 @@ How a file is written is chosen with an `OutputProfile<Version, Standard, Encodi
 types are the version of PDF (`V14`..`V17`), the level of PDF/A (`standard::Pdfa2b`, ...) and
 the encoding (`Binary` or `AsciiOnly`: every stream in base 85, no binary marker, no object or
 cross-reference streams). The writer uses what the profile allows (object streams from PDF 1.5
-on, except in PDF/A-1 and in ASCII-only files; compressed streams); what is left to choose is
-to do with less (`without_object_streams`, `without_compression`), which is always valid. The
-profile's `config()` has no type parameters (`OutputConfig`), and is the only way to make the
-configuration that `DocumentContext::new` takes. A program that learns the level when it runs
+on, except in PDF/A-1 and in ASCII-only files; compressed streams). Preferences
+(`prefer_object_streams`, `prefer_stream_encoding`) ask for less, which is always valid, and
+are kept in the configuration next to what the profile comes to. The profile's `config()` has
+no type parameters (`OutputConfig`), and is the only way to make the configuration that
+`DocumentContext::new` takes. A program that learns the level when it runs
 matches on it and makes the profile of each case.
 
 ## Fonts

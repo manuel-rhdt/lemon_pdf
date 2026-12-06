@@ -1,5 +1,5 @@
 use lemon_pdf::conformance::standard::{Pdfa1b, Pdfa2b, Pdfa3b};
-use lemon_pdf::conformance::{AsciiOnly, ConformanceError, Feature, NoStandard, OutputProfile, PdfAPart, V14, V17};
+use lemon_pdf::conformance::{StreamEncodingPreference, AsciiOnly, ConformanceError, Feature, NoStandard, OutputProfile, PdfAPart, V14, V17};
 use lemon_pdf::font::builtin::BuiltInFont;
 use lemon_pdf::graphics_state::{BlendMode, ExtGState};
 use lemon_pdf::pagetree::Page;
@@ -102,12 +102,12 @@ fn pdf_1_4_files_are_written_without_object_streams() {
 fn compression_is_the_default_and_a_choice() {
     use lemon_pdf::stream::StreamFilter;
     assert_eq!(document(None).stream_filter(), Some(StreamFilter::Deflate));
-    assert_eq!(OutputProfile::<V17>::new().without_compression().build(Vec::new()).stream_filter(), None);
+    assert_eq!(OutputProfile::<V17>::new().prefer_stream_encoding(StreamEncodingPreference::Uncompressed).build(Vec::new()).stream_filter(), None);
 
     let write = |without: bool| {
         let mut buffer = Vec::new();
         let profile = OutputProfile::<V17>::new();
-        let mut context = if without { profile.without_compression() } else { profile }.build(&mut buffer);
+        let mut context = if without { profile.prefer_stream_encoding(StreamEncodingPreference::Uncompressed) } else { profile }.build(&mut buffer);
         let mut page = Page::new();
         page.add_content(&mut context, |page| {
             for _ in 0..200 {
@@ -133,7 +133,7 @@ fn without_compression_nothing_is_compressed() {
         let profile = OutputProfile::<V17>::new();
         let mut buffer = Vec::new();
         {
-            let mut context = if without { profile.without_compression() } else { profile }.build(&mut buffer);
+            let mut context = if without { profile.prefer_stream_encoding(StreamEncodingPreference::Uncompressed) } else { profile }.build(&mut buffer);
             // object streams are on: they and the cross-reference stream are streams too
             assert!(context.object_streams());
             let image = Image::from_rgb8(4, 4, vec![7; 48]).unwrap();
@@ -171,7 +171,7 @@ fn an_ascii_only_file_has_only_ascii_bytes() {
 
     for compressed in [true, false] {
         let profile = OutputProfile::<V17, Pdfa2b, AsciiOnly>::new();
-        let profile = if compressed { profile } else { profile.without_compression() };
+        let profile = if compressed { profile } else { profile.prefer_stream_encoding(StreamEncodingPreference::Uncompressed) };
         let mut buffer = Vec::new();
         {
             let mut context = profile.build(&mut buffer);
@@ -215,7 +215,7 @@ fn ascii_only_content_can_be_decoded_again() {
     let mut buffer = Vec::new();
     {
         let mut context = OutputProfile::<V17, lemon_pdf::conformance::NoStandard, AsciiOnly>::new()
-            .without_compression()
+            .prefer_stream_encoding(StreamEncodingPreference::Uncompressed)
             .build(&mut buffer);
         let mut page = Page::new();
         page.add_content(&mut context, |page| page.content.rect(lemon_pdf::Pt(1.0), lemon_pdf::Pt(2.0), lemon_pdf::Pt(3.0), lemon_pdf::Pt(4.0))).unwrap();
@@ -258,4 +258,12 @@ fn the_metadata_says_the_level_that_the_document_is_written_for() {
     let pdf = write(Some("2u".parse().unwrap()));
     assert!(pdf.contains("<pdfaid:part>2</pdfaid:part>") && pdf.contains("<pdfaid:conformance>U</pdfaid:conformance>"));
     assert!(!write(None).contains("pdfaid"));
+}
+
+#[test]
+fn the_document_keeps_the_preferences_it_was_configured_with() {
+    let context = OutputProfile::<V17>::new().prefer_stream_encoding(StreamEncodingPreference::Uncompressed).build(Vec::new());
+    assert_eq!(context.preferences().stream_encoding, StreamEncodingPreference::Uncompressed);
+    assert_eq!(context.stream_filter(), None);
+    assert_eq!(document(None).preferences(), Default::default());
 }
