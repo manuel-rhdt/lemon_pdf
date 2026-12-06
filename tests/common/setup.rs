@@ -16,26 +16,37 @@ pub enum Version {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Std {
     None,
+    A1a,
     A1b,
+    A2a,
     A2b,
     A2u,
+    A3a,
     A3b,
     A3u,
 }
 
 impl Std {
-    pub const ALL: [Std; 6] = [Std::None, Std::A1b, Std::A2b, Std::A2u, Std::A3b, Std::A3u];
+    pub const ALL: [Std; 9] = [Std::None, Std::A1a, Std::A1b, Std::A2a, Std::A2b, Std::A2u, Std::A3a, Std::A3b, Std::A3u];
 
     /// The flavour that veraPDF validates the standard with.
     pub fn flavour(self) -> Option<&'static str> {
         match self {
             Std::None => None,
+            Std::A1a => Some("1a"),
             Std::A1b => Some("1b"),
+            Std::A2a => Some("2a"),
             Std::A2b => Some("2b"),
             Std::A2u => Some("2u"),
+            Std::A3a => Some("3a"),
             Std::A3b => Some("3b"),
             Std::A3u => Some("3u"),
         }
+    }
+
+    /// Whether the level needs a tagged PDF.
+    pub fn needs_tags(self) -> bool {
+        matches!(self, Std::A1a | Std::A2a | Std::A3a)
     }
 }
 
@@ -116,27 +127,39 @@ pub fn config(setup: &Setup) -> WriterConfig {
     // every combination is spelled out, so that a new version or standard is a compile error here
     match (setup.version, setup.standard) {
         (Version::V14, Std::None) => ascii_or_not!(setup, V14, NoStandard),
+        (Version::V14, Std::A1a) => without_streams!(setup, V14, Pdfa1a),
         (Version::V14, Std::A1b) => without_streams!(setup, V14, Pdfa1b),
+        (Version::V14, Std::A2a) => without_streams!(setup, V14, Pdfa2a),
         (Version::V14, Std::A2b) => without_streams!(setup, V14, Pdfa2b),
         (Version::V14, Std::A2u) => without_streams!(setup, V14, Pdfa2u),
+        (Version::V14, Std::A3a) => without_streams!(setup, V14, Pdfa3a),
         (Version::V14, Std::A3b) => without_streams!(setup, V14, Pdfa3b),
         (Version::V14, Std::A3u) => without_streams!(setup, V14, Pdfa3u),
         (Version::V15, Std::None) => ascii_or_compact!(setup, V15, NoStandard),
+        (Version::V15, Std::A1a) => without_streams!(setup, V15, Pdfa1a),
         (Version::V15, Std::A1b) => without_streams!(setup, V15, Pdfa1b),
+        (Version::V15, Std::A2a) => with_streams!(setup, V15, Pdfa2a),
         (Version::V15, Std::A2b) => with_streams!(setup, V15, Pdfa2b),
         (Version::V15, Std::A2u) => with_streams!(setup, V15, Pdfa2u),
+        (Version::V15, Std::A3a) => with_streams!(setup, V15, Pdfa3a),
         (Version::V15, Std::A3b) => with_streams!(setup, V15, Pdfa3b),
         (Version::V15, Std::A3u) => with_streams!(setup, V15, Pdfa3u),
         (Version::V16, Std::None) => ascii_or_compact!(setup, V16, NoStandard),
+        (Version::V16, Std::A1a) => without_streams!(setup, V16, Pdfa1a),
         (Version::V16, Std::A1b) => without_streams!(setup, V16, Pdfa1b),
+        (Version::V16, Std::A2a) => with_streams!(setup, V16, Pdfa2a),
         (Version::V16, Std::A2b) => with_streams!(setup, V16, Pdfa2b),
         (Version::V16, Std::A2u) => with_streams!(setup, V16, Pdfa2u),
+        (Version::V16, Std::A3a) => with_streams!(setup, V16, Pdfa3a),
         (Version::V16, Std::A3b) => with_streams!(setup, V16, Pdfa3b),
         (Version::V16, Std::A3u) => with_streams!(setup, V16, Pdfa3u),
         (Version::V17, Std::None) => ascii_or_compact!(setup, V17, NoStandard),
+        (Version::V17, Std::A1a) => without_streams!(setup, V17, Pdfa1a),
         (Version::V17, Std::A1b) => without_streams!(setup, V17, Pdfa1b),
+        (Version::V17, Std::A2a) => with_streams!(setup, V17, Pdfa2a),
         (Version::V17, Std::A2b) => with_streams!(setup, V17, Pdfa2b),
         (Version::V17, Std::A2u) => with_streams!(setup, V17, Pdfa2u),
+        (Version::V17, Std::A3a) => with_streams!(setup, V17, Pdfa3a),
         (Version::V17, Std::A3b) => with_streams!(setup, V17, Pdfa3b),
         (Version::V17, Std::A3u) => with_streams!(setup, V17, Pdfa3u),
     }

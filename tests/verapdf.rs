@@ -2,7 +2,7 @@
 //! `common::verapdf` for how to get it; the tests are skipped without).
 //!
 //! Random documents are drawn from the strategy of `common::recipe` with the profiles of every
-//! level of PDF/A that has no tags, written in one batch for each level (a run of veraPDF starts a
+//! level of PDF/A, written in one batch for each level (a run of veraPDF starts a
 //! JVM), and validated. A document that fails is shrunk (a few steps: every try is a run) and
 //! reported with its recipe, the rules that it breaks and the file.
 
@@ -14,6 +14,7 @@ use common::recipe::{Disallowed, Recipe};
 use common::setup::{Setup, Std};
 use common::{render, setup_strategy, verapdf};
 use proptest::strategy::{Strategy, ValueTree};
+use proptest::prelude::*;
 use proptest::test_runner::TestRunner;
 
 /// The documents for each level; `VERAPDF_CASES` sets more (or fewer).
@@ -41,8 +42,7 @@ fn check_flavour(standard: Std) {
         return;
     };
     let flavour = standard.flavour().unwrap();
-    const STANDARDS: [&[Std]; 5] = [&[Std::A1b], &[Std::A2b], &[Std::A2u], &[Std::A3b], &[Std::A3u]];
-    let standards = STANDARDS.iter().find(|candidate| candidate[0] == standard).unwrap();
+    let standards: &'static [Std] = Box::leak(Box::new([standard]));
     let strategy = (setup_strategy(standards), common::recipe::recipe());
     let mut runner = TestRunner::default();
     let mut trees = vec![];
@@ -84,6 +84,21 @@ fn fails_now(lib: &std::path::Path, flavour: &str, tree: &impl ValueTree<Value =
 }
 
 #[test]
+fn pdfa_1a_documents_conform() {
+    check_flavour(Std::A1a);
+}
+
+#[test]
+fn pdfa_2a_documents_conform() {
+    check_flavour(Std::A2a);
+}
+
+#[test]
+fn pdfa_3a_documents_conform() {
+    check_flavour(Std::A3a);
+}
+
+#[test]
 fn pdfa_1b_documents_conform() {
     check_flavour(Std::A1b);
 }
@@ -106,4 +121,39 @@ fn pdfa_3b_documents_conform() {
 #[test]
 fn pdfa_3u_documents_conform() {
     check_flavour(Std::A3u);
+}
+
+/// The documents that claim PDF/UA-1 (with a title, a language, a structure tree) conform to it,
+/// whatever the PDF/A level that they are written for.
+#[test]
+fn pdfua_1_documents_conform() {
+    let Some(lib) = verapdf::lib() else {
+        eprintln!("skipped: VERAPDF_LIB is not set (see tools/fetch_verapdf.sh)");
+        return;
+    };
+    let standards: &'static [Std] = Box::leak(Box::new(Std::ALL));
+    let strategy = (setup_strategy(standards), common::recipe::recipe()).prop_map(|(setup, mut recipe)| {
+        recipe.ua = true;
+        recipe.tagged = true;
+        recipe.display_title = true;
+        recipe.meta.title.get_or_insert_with(|| "Title".to_owned());
+        recipe.meta.language.get_or_insert_with(|| "en".to_owned());
+        (setup, recipe)
+    });
+    let mut runner = TestRunner::default();
+    let mut files = vec![];
+    let mut recipes = vec![];
+    for case in 0..cases() {
+        let (setup, recipe) = strategy.new_tree(&mut runner).unwrap().current();
+        let bytes = render(&setup, &recipe, Disallowed::Skip, &mut vec![]).expect("a document with only what the profile allows is written");
+        let path = dir().join(format!("ua1_{case}.pdf"));
+        std::fs::write(&path, bytes).unwrap();
+        files.push(path);
+        recipes.push((setup, recipe));
+    }
+    let verdicts = verapdf::validate(&lib, "ua1", &files);
+    if let Some((index, verdict)) = verdicts.iter().enumerate().find(|(_, verdict)| !verdict.passed) {
+        let (setup, recipe) = &recipes[index];
+        panic!("a document does not conform to PDF/UA-1\nrules: {:?}\nsetup: {setup:?}\nrecipe: {recipe:#?}\nfile: {}", verdict.failures, verdict.path.display());
+    }
 }

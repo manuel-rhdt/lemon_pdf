@@ -2,6 +2,7 @@
 //! profiles that they are written with (`setup`), and the validator (`verapdf`).
 #![allow(dead_code)]
 
+pub mod font;
 pub mod recipe;
 pub mod setup;
 pub mod verapdf;
@@ -19,7 +20,7 @@ use setup::{Setup, Std, Version};
 pub fn render(setup: &Setup, recipe: &Recipe, disallowed: Disallowed, refused: &mut Vec<Feature>) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut context = DocumentContext::new(&mut bytes, setup::config(setup));
-    recipe::apply(&mut context, recipe, disallowed, refused)?;
+    recipe::apply(&mut context, recipe, setup.standard.needs_tags() || recipe.tagged, disallowed, refused)?;
     context.finish()?;
     Ok(bytes)
 }

@@ -9,7 +9,9 @@ use lemon_pdf::color_space::LabColorSpace;
 use lemon_pdf::conformance::Feature;
 use lemon_pdf::graphics_state::{ExtGState, FillRule};
 use lemon_pdf::image::{BitDepth, ColorSpace, Image};
-use lemon_pdf::object::IndirectReference;
+use lemon_pdf::font::Font;
+use lemon_pdf::object::{IndirectReference, Name, TextString};
+use lemon_pdf::structure_tree::{NumberTree, ObjectReference, ParentTreeEntry, StructElem, StructKid, StructParent, StructTreeRoot, StructType};
 use lemon_pdf::outline::OutlineItem;
 use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
 use lemon_pdf::page_labels::{PageLabel, PageLabelStyle};
@@ -44,6 +46,8 @@ pub enum Op {
     Translucent { alpha: u8, rect: [i16; 4], paint: Paint },
     /// A raster image; the profile is the sRGB (version 2) or the Display P3 (version 4) one.
     Image { width: u8, height: u8, gray: bool, sixteen: bool, profile: Option<bool>, seed: u8 },
+    /// Text in the embedded font (`common::font`), as a paragraph, a heading or a span.
+    Text { characters: Vec<u8>, size: u8, x: i16, y: i16, kind: u8 },
     /// A link to a URI or (with `Err`) to the page with the index modulo the number of pages.
     Link { rect: [i16; 4], target: Result<String, usize> },
 }
@@ -77,6 +81,10 @@ pub struct Recipe {
     pub labels: Vec<(u8, u8, String, u8)>,
     pub viewer: Option<Viewer>,
     pub display_title: bool,
+    /// Tagged, with a structure tree (the levels A need it anyway).
+    pub tagged: bool,
+    /// Claims PDF/UA-1 in the metadata (and then has everything that it wants).
+    pub ua: bool,
 }
 
 // ---- strategies ----
@@ -114,6 +122,8 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (any::<u8>(), prop::array::uniform4(coordinate()), paint()).prop_map(|(alpha, rect, paint)| Op::Translucent { alpha, rect, paint }),
         1 => (1u8..=6, 1u8..=6, any::<bool>(), any::<bool>(), prop::option::of(any::<bool>()), any::<u8>())
             .prop_map(|(width, height, gray, sixteen, profile, seed)| Op::Image { width, height, gray, sixteen, profile, seed }),
+        3 => (prop::collection::vec(0u8..(super::font::ALPHABET.chars().count() as u8), 1..10), 4u8..48, coordinate(), coordinate(), 0u8..3)
+            .prop_map(|(characters, size, x, y, kind)| Op::Text { characters, size, x, y, kind }),
         1 => (prop::array::uniform4(coordinate()), prop_oneof!["[a-z]{1,8}".prop_map(|host| Ok(format!("https://{host}.example/"))), (0usize..4).prop_map(Err)])
             .prop_map(|(rect, target)| Op::Link { rect, target }),
     ]
@@ -148,8 +158,9 @@ pub fn recipe() -> impl Strategy<Value = Recipe> {
         prop::collection::vec((0u8..4, 0u8..5, text(), 0u8..20), 0..3),
         prop::option::of(viewer()),
         any::<bool>(),
+        any::<bool>(),
     )
-        .prop_map(|(pages, meta, outline, labels, viewer, display_title)| Recipe { pages, meta, outline, labels, viewer, display_title })
+        .prop_map(|(pages, meta, outline, labels, viewer, display_title, tagged)| Recipe { pages, meta, outline, labels, viewer, display_title, tagged, ua: false })
 }
 
 // ---- writing ----
@@ -167,9 +178,27 @@ pub enum Disallowed {
     Try,
 }
 
+/// What a piece of content is in the structure tree.
+enum Mark {
+    /// Not part of the content of the document.
+    Artifact,
+    Structure(StructType, Option<&'static str>),
+}
+
 struct Writer<'a> {
     disallowed: Disallowed,
     pdfa: bool,
+    /// Whether the document has a structure tree: every piece of content is marked.
+    tagged: bool,
+    font: Option<IndirectReference<Font>>,
+    /// The structure of the page that is written: what each marked-content identifier is.
+    marks: Vec<(StructType, Option<&'static str>)>,
+    /// The elements of the finished pages, and the parent tree: the marks of each page by their
+    /// identifier, and the elements of links by the key of their annotation.
+    elements: Vec<IndirectReference<StructElem>>,
+    parent_tree: NumberTree<ParentTreeEntry>,
+    document_element: Option<IndirectReference<StructElem>>,
+    next_key: i64,
     /// The features that were tried although the profile does not allow them.
     refused: &'a mut Vec<Feature>,
 }
@@ -192,8 +221,23 @@ impl Writer<'_> {
 
 /// Writes the document. With `Disallowed::Try` the first thing that the writer refuses is the
 /// error that is returned, and `refused` has the features that had to be refused for it.
-pub fn apply(context: &mut DocumentContext<'_>, recipe: &Recipe, disallowed: Disallowed, refused: &mut Vec<Feature>) -> io::Result<()> {
-    let mut writer = Writer { disallowed, pdfa: context.pdfa().is_some(), refused };
+pub fn apply(context: &mut DocumentContext<'_>, recipe: &Recipe, tagged: bool, disallowed: Disallowed, refused: &mut Vec<Feature>) -> io::Result<()> {
+    let mut writer = Writer {
+        disallowed,
+        pdfa: context.pdfa().is_some(),
+        tagged,
+        font: None,
+        marks: vec![],
+        elements: vec![],
+        parent_tree: NumberTree::default(),
+        document_element: None,
+        next_key: recipe.pages.len() as i64,
+        refused,
+    };
+    let root = tagged.then(|| context.create_reference::<StructTreeRoot>());
+    if tagged {
+        writer.document_element = Some(context.create_reference());
+    }
     if writer.pdfa {
         context.add_output_intent(OutputIntentDesc {
             subtype: OutputIntentSubtype::PdfA,
@@ -207,18 +251,37 @@ pub fn apply(context: &mut DocumentContext<'_>, recipe: &Recipe, disallowed: Dis
     for (index, ops) in recipe.pages.iter().enumerate() {
         let mut page = Page::new();
         let mut annotations = vec![];
+        writer.marks.clear();
+        if tagged {
+            page.struct_parents = Some(index as i64);
+            // the annotations are in the order of the structure (PDF/UA wants it)
+            page.tabs = Some(Name::from("S"));
+        }
         page.add_content(context, |page_context| {
             for op in ops {
                 writer.op(page_context, op, &references, &mut annotations)?;
             }
             Ok(())
         })?;
-        for annotation in annotations {
-            page.add_annotation(context, annotation)?;
+        let mut links = vec![];
+        for mut annotation in annotations {
+            if tagged {
+                let Annotation::Link(link) = &mut annotation;
+                link.struct_parent = Some(writer.next_key);
+                writer.next_key += 1;
+            }
+            let key = match &annotation {
+                Annotation::Link(link) => link.struct_parent,
+            };
+            let reference = page.add_annotation(context, annotation)?;
+            links.push((key, reference));
+        }
+        if tagged {
+            writer.structure_of_page(context, references[index], index as i64, links)?;
         }
         context.add_reserved_page(references[index], page)?;
     }
-    writer.document(context, recipe, &references)
+    writer.document(context, recipe, &references, root)
 }
 
 impl Writer<'_> {
@@ -246,7 +309,75 @@ impl Writer<'_> {
         }
     }
 
+    /// Writes the content of `op`, marked as the structure tree wants it if the document is tagged.
     fn op(
+        &mut self,
+        page: &mut lemon_pdf::content::PageContext<'_, '_>,
+        op: &Op,
+        references: &[IndirectReference<Page>],
+        annotations: &mut Vec<Annotation>,
+    ) -> io::Result<()> {
+        let mark = match op {
+            Op::Shape { .. } | Op::Translucent { .. } => Mark::Artifact,
+            Op::Image { .. } => Mark::Structure(StructType::Figure, Some("An image")),
+            Op::Text { kind, .. } => Mark::Structure([StructType::P, StructType::H1, StructType::Span][usize::from(*kind) % 3].clone(), None),
+            Op::Link { .. } => return self.op_content(page, op, references, annotations),
+        };
+        if !self.tagged {
+            return self.op_content(page, op, references, annotations);
+        }
+        match mark {
+            Mark::Artifact => page.content.begin_artifact(None)?,
+            Mark::Structure(kind, alt) => {
+                let tag = match kind {
+                    StructType::P => "P",
+                    StructType::H1 => "H1",
+                    StructType::Span => "Span",
+                    _ => "Figure",
+                };
+                page.content.begin_structure_content(&Name::from(tag), self.marks.len() as i64)?;
+                self.marks.push((kind, alt));
+            }
+        }
+        self.op_content(page, op, references, annotations)?;
+        page.content.end_marked_content()
+    }
+
+    /// The elements of a page that is finished, for the structure tree.
+    fn structure_of_page(
+        &mut self,
+        context: &mut DocumentContext<'_>,
+        page: IndirectReference<Page>,
+        key: i64,
+        links: Vec<(Option<i64>, IndirectReference<Annotation>)>,
+    ) -> io::Result<()> {
+        let document = self.document_element.expect("a tagged document has an element");
+        let mut by_identifier = vec![];
+        for (index, (kind, alt)) in std::mem::take(&mut self.marks).into_iter().enumerate() {
+            let element = context.write_object(StructElem {
+                pg: Some(page),
+                k: vec![StructKid::Mcid(index as i64)],
+                alt: alt.map(|alt| TextString(alt.to_owned())),
+                ..StructElem::new(kind, StructParent::Elem(document))
+            })?;
+            self.elements.push(element);
+            by_identifier.push(Some(element));
+        }
+        self.parent_tree.nums.insert(key, ParentTreeEntry::Page(by_identifier));
+        for (link_key, annotation) in links {
+            let element = context.write_object(StructElem {
+                pg: Some(page),
+                k: vec![StructKid::Object(ObjectReference { pg: Some(page), obj: annotation })],
+                alt: Some(TextString("A link".to_owned())),
+                ..StructElem::new(StructType::Link, StructParent::Elem(document))
+            })?;
+            self.elements.push(element);
+            self.parent_tree.nums.insert(link_key.expect("a link of a tagged document has a key"), ParentTreeEntry::Object(element));
+        }
+        Ok(())
+    }
+
+    fn op_content(
         &mut self,
         page: &mut lemon_pdf::content::PageContext<'_, '_>,
         op: &Op,
@@ -327,19 +458,50 @@ impl Writer<'_> {
                 page.content.paint_xobject(&key)?;
                 page.content.restore_graphics_state()
             }
+            Op::Text { characters, size, x, y, kind: _ } => {
+                let alphabet: Vec<char> = super::font::ALPHABET.chars().collect();
+                let glyphs: Vec<u16> = characters.iter().map(|index| super::font::glyph(alphabet[usize::from(*index) % alphabet.len()]).unwrap()).collect();
+                let font = match self.font {
+                    Some(font) => font,
+                    None => {
+                        let font = super::font::embed(page.pdf_context)?;
+                        self.font = Some(font);
+                        font
+                    }
+                };
+                let key = page.resources.add_font(font);
+                page.content.begin_text()?;
+                page.content.set_font(&key, Pt(f64::from(*size)))?;
+                page.content.move_text_position(pt(*x), pt(*y))?;
+                page.content.show_cid_glyphs(glyphs)?;
+                page.content.end_text()
+            }
             Op::Link { rect: [x0, y0, x1, y1], target } => {
                 let rect = [pt(*x0.min(x1)), pt(*y0.min(y1)), pt(*x0.max(x1)), pt(*y0.max(y1))];
                 let action = match target {
                     Ok(uri) => LinkAction::Uri(UriAction { uri: uri.as_str().into() }),
                     Err(index) => LinkAction::GoTo(GoToAction { destination: Destination { page: references[index % references.len()], point: (Pt(0.0), Pt(0.0)) } }),
                 };
-                annotations.push(Annotation::Link(LinkAnnotation::new(rect, action)));
+                let mut link = LinkAnnotation::new(rect, action);
+                link.contents = Some(TextString("A link".to_owned()));
+                annotations.push(Annotation::Link(link));
                 Ok(())
             }
         }
     }
 
-    fn document(&mut self, context: &mut DocumentContext<'_>, recipe: &Recipe, references: &[IndirectReference<Page>]) -> io::Result<()> {
+    fn document(&mut self, context: &mut DocumentContext<'_>, recipe: &Recipe, references: &[IndirectReference<Page>], root: Option<IndirectReference<StructTreeRoot>>) -> io::Result<()> {
+        if let (Some(root), Some(document)) = (root, self.document_element) {
+            let kids = self.elements.iter().map(|element| StructKid::Elem(*element)).collect();
+            context.write_reserved_object(document, StructElem { k: kids, ..StructElem::new(StructType::Document, StructParent::Root(root)) })?;
+            let parent_tree = std::mem::take(&mut self.parent_tree);
+            context.write_reserved_object(root, StructTreeRoot { k: vec![document], parent_tree, parent_tree_next_key: self.next_key, role_map: Default::default() })?;
+            context.set_struct_tree_root(root);
+            context.set_marked(true);
+            if recipe.meta.language.is_none() {
+                context.set_lang("en");
+            }
+        }
         let meta = &recipe.meta;
         let date = meta.date.map(|(year, month, day)| format!("{year:04}-{month:02}-{day:02}T12:00:00Z"));
         context.set_xmp(&XmpMetadata {
@@ -352,7 +514,7 @@ impl Writer<'_> {
             producer: meta.producer.clone(),
             create_date: date.clone(),
             modify_date: date,
-            pdfua_part: None,
+            pdfua_part: recipe.ua.then_some(1),
         })?;
         if let Some(language) = &meta.language {
             context.set_lang(language);
@@ -372,9 +534,6 @@ impl Writer<'_> {
                 (usize::from(*start), PageLabel::numbered(style, u32::from(*number) + 1).with_prefix(prefix.clone()))
             }));
         }
-        if recipe.display_title && meta.title.is_some() {
-            context.set_display_doc_title(true);
-        }
         if let Some(viewer) = &recipe.viewer {
             let mut preferences = ViewerPreferences { fit_window: viewer.fit_window, hide_toolbar: viewer.hide_toolbar, ..Default::default() };
             if let Some(none) = viewer.print_scaling_none {
@@ -388,6 +547,10 @@ impl Writer<'_> {
                 preferences.num_copies = viewer.num_copies.map(i64::from);
             }
             context.set_viewer_preferences(preferences)?;
+        }
+        // after the viewer preferences, which replace the ones that were set before
+        if recipe.display_title && meta.title.is_some() {
+            context.set_display_doc_title(true);
         }
         Ok(())
     }

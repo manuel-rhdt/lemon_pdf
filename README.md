@@ -78,12 +78,16 @@ in PDF/A-1, colour spaces, ...). Validate the output with
 [veraPDF](https://verapdf.org).
 
 What the writer does check is tested with random documents (`tests/properties.rs`, with
-[proptest](https://docs.rs/proptest)): what a profile forbids is refused and nothing else, and
-what is written loads again with the structure that the profile enables. `tests/verapdf.rs` writes
-random documents for every level of PDF/A without tags (`1b`, `2b`, `2u`, `3b`, `3u`) and validates them with veraPDF; it is
-skipped unless `VERAPDF_LIB` is the directory with the jars, which `tools/fetch_verapdf.sh DIR`
-downloads to `DIR/lib`. The documents have no text (embedding a font is left to the caller), and the levels
-`1a`, `2a` and `3a`, which need a structure tree, are not covered.
+[proptest](https://docs.rs/proptest)): what a profile forbids is refused and nothing else, what
+is written loads again with the structure that the profile enables, and the structure tree
+agrees with the marked content of the pages. `tests/verapdf.rs` writes random documents for every
+level of PDF/A (`1a` to `3u`) and for PDF/UA-1, and validates them with veraPDF; it is skipped unless `VERAPDF_LIB` is
+the directory with the jars, which `tools/fetch_verapdf.sh DIR` downloads to `DIR/lib`. The documents have
+paths, images, transparency (where allowed), links, text in a font that the tests make
+(`tests/common/font.rs`: a TrueType font with boxes for glyphs, embedded as a CIDFont with a `ToUnicode` map), outlines, page labels, viewer
+preferences, XMP metadata, and a structure tree for the levels A and the documents that claim PDF/UA. veraPDF
+checks what a program can check: it does not notice, for example, that an element of the structure tree
+does not have the marked content that its parent tree says (the property test does).
 
 ## Licence
 

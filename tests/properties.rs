@@ -57,11 +57,75 @@ proptest! {
         if !config.object_streams() {
             prop_assert!(!has(b"/ObjStm"));
         }
+        if setup.standard.needs_tags() || recipe.tagged {
+            check_structure(&document, recipe.pages.len())?;
+        }
         for page_id in document.get_pages().values() {
             let content = document.get_page_content(*page_id);
             lopdf::content::Content::decode(&content).map_err(|error| TestCaseError::fail(error.to_string()))?;
         }
     }
+}
+
+/// The structure tree and the content agree: every marked-content identifier of a page is in the
+/// parent tree, and its element has it as a kid, on that page, below the document element.
+fn check_structure(document: &lopdf::Document, recipe_pages: usize) -> Result<(), TestCaseError> {
+    use lopdf::{Dictionary, Object};
+    let fail = |text: String| TestCaseError::fail(text);
+    let dict = |object: &Object| -> Result<Dictionary, TestCaseError> {
+        document.dereference(object).map_err(|error| fail(error.to_string()))?.1.as_dict().cloned().map_err(|error| fail(error.to_string()))
+    };
+    let catalog = document.catalog().map_err(|error| fail(error.to_string()))?;
+    let marked = dict(catalog.get(b"MarkInfo").map_err(|error| fail(error.to_string()))?)?;
+    prop_assert_eq!(marked.get(b"Marked").unwrap().as_bool().unwrap(), true);
+    let root = dict(catalog.get(b"StructTreeRoot").map_err(|error| fail(error.to_string()))?)?;
+    let tree = dict(root.get(b"ParentTree").map_err(|error| fail(error.to_string()))?)?;
+    let nums = tree.get(b"Nums").and_then(Object::as_array).map_err(|error| fail(error.to_string()))?;
+    let mut parents = std::collections::BTreeMap::new();
+    for pair in nums.chunks(2) {
+        parents.insert(pair[0].as_i64().unwrap(), pair[1].clone());
+    }
+    prop_assert_eq!(root.get(b"ParentTreeNextKey").unwrap().as_i64().unwrap(), parents.keys().max().map_or(0, |key| key + 1).max(recipe_pages as i64));
+    let document_element = root.get(b"K").and_then(Object::as_array).unwrap()[0].as_reference().unwrap();
+    for (index, (_, page_id)) in document.get_pages().iter().enumerate() {
+        let page = document.get_dictionary(*page_id).unwrap();
+        prop_assert_eq!(page.get(b"StructParents").unwrap().as_i64().unwrap(), index as i64);
+        let content = lopdf::content::Content::decode(&document.get_page_content(*page_id)).map_err(|error| fail(error.to_string()))?;
+        let entries = parents.get(&(index as i64)).map(|entry| document.dereference(entry).unwrap().1.as_array().cloned().unwrap()).unwrap_or_default();
+        let mut identifiers = vec![];
+        let mut depth = 0i32;
+        for operation in &content.operations {
+            match operation.operator.as_str() {
+                "BDC" | "BMC" => {
+                    depth += 1;
+                    if let Some(properties) = operation.operands.get(1).and_then(|object| object.as_dict().ok()) {
+                        if let Ok(mcid) = properties.get(b"MCID").and_then(Object::as_i64) {
+                            identifiers.push(mcid);
+                        }
+                    }
+                }
+                "EMC" => depth -= 1,
+                _ => {}
+            }
+            prop_assert!(depth >= 0);
+        }
+        prop_assert_eq!(depth, 0, "unbalanced marked content");
+        // the identifiers count up from 0, and the parent tree has an element for each
+        prop_assert_eq!(&identifiers, &(0..identifiers.len() as i64).collect::<Vec<_>>());
+        prop_assert_eq!(entries.len(), identifiers.len());
+        for mcid in identifiers {
+            let element = entries[mcid as usize].as_reference().map_err(|error| fail(error.to_string()))?;
+            let element = document.get_dictionary(element).map_err(|error| fail(error.to_string()))?;
+            prop_assert_eq!(element.get(b"P").unwrap().as_reference().unwrap(), document_element);
+            prop_assert_eq!(element.get(b"Pg").unwrap().as_reference().unwrap(), *page_id);
+            let kids = match element.get(b"K").unwrap() {
+                Object::Array(kids) => kids.clone(),
+                kid => vec![kid.clone()],
+            };
+            prop_assert!(kids.iter().any(|kid| kid.as_i64().ok() == Some(mcid)), "the element of {mcid} does not have it");
+        }
+    }
+    Ok(())
 }
 
 fn plain_document() -> common::setup::Setup {
