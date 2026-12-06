@@ -59,7 +59,9 @@ fn build_with(object_streams: bool, compressed: bool, fill: impl FnOnce(&mut Doc
     {
         let profile = OutputProfile::<V17>::new();
         let profile = if compressed { profile } else { profile.without_compression() };
-        let mut context = if object_streams { profile.force_object_streams() } else { profile.without_object_streams() }.build(&mut output);
+        let profile = if object_streams { profile } else { profile.without_object_streams() };
+        let mut context = profile.build(&mut output);
+        assert_eq!(context.object_streams(), object_streams);
         fill(&mut context);
         context.finish().unwrap();
     }
