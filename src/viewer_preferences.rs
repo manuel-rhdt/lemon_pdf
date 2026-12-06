@@ -88,3 +88,23 @@ pub struct ViewerPreferences {
     /// The number of copies that the print dialog suggests.
     pub num_copies: Option<i64>,
 }
+
+impl ViewerPreferences {
+    /// The features that these preferences use (see `DocumentContext::require`): entries from
+    /// PDF 1.5 on are not allowed in older files.
+    pub fn features(&self) -> Vec<crate::conformance::Feature> {
+        use crate::conformance::Feature;
+        let mut features = Vec::new();
+        if self.print_scaling.is_some() {
+            features.push(Feature::ViewerPrintScaling);
+        }
+        if self.duplex.is_some()
+            || self.pick_tray_by_pdf_size.is_some()
+            || self.print_page_range.is_some()
+            || self.num_copies.is_some()
+        {
+            features.push(Feature::ViewerPrintOptions);
+        }
+        features
+    }
+}

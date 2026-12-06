@@ -593,6 +593,12 @@ impl<'a> DocumentContext<'a> {
         profile: Vec<u8>,
         components: i64,
     ) -> Result<IndirectReference<Stream<IccProfileDict>>, Error> {
+        // a profile that cannot be read is the caller's to judge: only a version that is known to
+        // be 3 or later (version 3 does not exist as a profile version; it is treated like 4) is
+        // refused where the file does not allow it
+        if crate::icc::inspect_profile(&profile).is_ok_and(|info| info.major_version >= 3) {
+            self.require(crate::conformance::Feature::IccProfileV4)?;
+        }
         let dict = IccProfileDict { n: components };
         let stream = self.encoded_stream(dict, &profile)?;
         self.write_object(stream)
@@ -649,10 +655,18 @@ impl<'a> DocumentContext<'a> {
 
     /// Sets the viewer preferences of the document (`/ViewerPreferences`), replacing the ones set
     /// before.
-    pub fn set_viewer_preferences(&mut self, preferences: ViewerPreferences) {
+    ///
+    /// Fails if an entry is newer than the version of the file (`PrintScaling` needs PDF 1.6;
+    /// `Duplex`, `PickTrayByPDFSize`, `PrintPageRange` and `NumCopies` need PDF 1.7). Entries that
+    /// are set through `viewer_preferences_mut` are checked when the document is finished.
+    pub fn set_viewer_preferences(&mut self, preferences: ViewerPreferences) -> Result<(), Error> {
+        for feature in preferences.features() {
+            self.require(feature)?;
+        }
         if let Some(catalog) = self.document_catalog.as_mut() {
             catalog.viewer_preferences = Some(preferences);
         }
+        Ok(())
     }
 
     /// The viewer preferences of the document, to change single entries. The document has none
@@ -703,6 +717,11 @@ impl<'a> DocumentContext<'a> {
         let page_tree = std::mem::take(&mut self.page_tree);
         self.write_reserved_object(self.page_tree_reference(), page_tree)?;
         let catalog = self.document_catalog.take().expect("No document catalog");
+        if let Some(preferences) = &catalog.viewer_preferences {
+            for feature in preferences.features() {
+                self.require(feature)?;
+            }
+        }
         self.write_object(catalog)
     }
 

@@ -510,6 +510,9 @@ impl<'a> DocumentContext<'a> {
     /// Writes an image (and its alpha channel as a soft mask) to the document. The returned
     /// reference can be added to any number of pages with `PageContext::add_xobject`.
     pub fn write_image(&mut self, image: Image) -> Result<IndirectReference<ImageXObject>> {
+        if image.bits_per_component == 16 {
+            self.require(crate::conformance::Feature::SixteenBitImages)?;
+        }
         let soft_mask = match &image.alpha {
             Some(alpha) => {
                 self.require(crate::conformance::Feature::Transparency)?;

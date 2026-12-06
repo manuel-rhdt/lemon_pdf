@@ -257,3 +257,24 @@ fn the_metadata_says_the_level_that_the_document_is_written_for() {
     assert!(pdf.contains("<pdfaid:part>2</pdfaid:part>") && pdf.contains("<pdfaid:conformance>U</pdfaid:conformance>"));
     assert!(!write(None).contains("pdfaid"));
 }
+
+#[test]
+fn sixteen_bit_images_and_icc_v4_profiles_need_pdf_15() {
+    use lemon_pdf::image::{BitDepth, ColorSpace, Image};
+    let image = || Image::new(1, 1, ColorSpace::DeviceGray, BitDepth::Sixteen, vec![0, 0]).unwrap();
+    let mut old = OutputProfile::<V14>::new().build(Vec::new());
+    let error = conformance_error(old.write_image(image()).unwrap_err());
+    assert!(matches!(error, ConformanceError::Version { .. }), "{error}");
+    OutputProfile::<V17>::new().build(Vec::new()).write_image(image()).unwrap();
+    // the sRGB profile that is built in is version 2, a version 4 one is not for PDF/A-1
+    let v4 = lemon_pdf::icc::display_p3_profile();
+    let info = lemon_pdf::icc::inspect_profile(&v4).unwrap();
+    assert!(info.major_version >= 3, "the profile is meant to be version 4");
+    {
+        let error = conformance_error(document(Some(PdfAPart::Part1)).write_icc_profile(v4.clone(), 3).unwrap_err());
+        assert!(matches!(error, ConformanceError::PdfA { .. }), "{error}");
+        assert!(old.write_icc_profile(v4.clone(), 3).is_err());
+        document(Some(PdfAPart::Part2)).write_icc_profile(v4, 3).unwrap();
+    }
+    document(Some(PdfAPart::Part1)).write_icc_profile(lemon_pdf::icc::srgb_profile(), 3).unwrap();
+}

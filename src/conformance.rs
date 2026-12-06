@@ -165,6 +165,14 @@ pub enum Feature {
     ObjectStreams,
     /// A cross-reference stream instead of a cross-reference table.
     XrefStreams,
+    /// Image samples of 16 bits.
+    SixteenBitImages,
+    /// An ICC profile of version 4 (ICC.1:2001-12 and later).
+    IccProfileV4,
+    /// The `PrintScaling` entry of the viewer preferences.
+    ViewerPrintScaling,
+    /// The viewer preferences `Duplex`, `PickTrayByPDFSize`, `PrintPageRange` and `NumCopies`.
+    ViewerPrintOptions,
     /// A font whose program is not in the file (the 14 standard fonts of `BuiltInFont`).
     UnembeddedFont,
 }
@@ -176,6 +184,10 @@ impl Feature {
             Feature::Transparency => "transparency",
             Feature::ObjectStreams => "object streams",
             Feature::XrefStreams => "a cross-reference stream",
+            Feature::SixteenBitImages => "an image with 16 bits per component",
+            Feature::IccProfileV4 => "an ICC profile of version 4",
+            Feature::ViewerPrintScaling => "the viewer preference PrintScaling",
+            Feature::ViewerPrintOptions => "the viewer preferences Duplex, PickTrayByPDFSize, PrintPageRange and NumCopies",
             Feature::UnembeddedFont => "a font that is not embedded",
         }
     }
@@ -184,7 +196,11 @@ impl Feature {
     pub fn min_version(self) -> Version {
         match self {
             Feature::Transparency => Version::Pdf1_4,
-            Feature::ObjectStreams | Feature::XrefStreams => Version::Pdf1_5,
+            Feature::ObjectStreams | Feature::XrefStreams | Feature::SixteenBitImages | Feature::IccProfileV4 => {
+                Version::Pdf1_5
+            }
+            Feature::ViewerPrintScaling => Version::Pdf1_6,
+            Feature::ViewerPrintOptions => Version::Pdf1_7,
             Feature::UnembeddedFont => Version::Pdf1_4,
         }
     }
@@ -198,6 +214,7 @@ impl Feature {
             (Feature::ObjectStreams | Feature::XrefStreams, PdfAPart::Part1) => {
                 Some("ISO 19005-1, 6.1.4 forbids object streams and cross-reference streams")
             }
+            (Feature::IccProfileV4, PdfAPart::Part1) => Some("ISO 19005-1 only allows ICC profiles of version 2"),
             // ISO 19005-1, 6.3.4, and the same in the later parts
             (Feature::UnembeddedFont, _) => Some("all fonts have to be embedded (ISO 19005, 6.3.4 / 6.2.11.4.1)"),
             _ => None,
@@ -646,6 +663,30 @@ mod tests {
 
     fn error(result: std::io::Result<()>) -> ConformanceError {
         result.unwrap_err().get_ref().unwrap().downcast_ref::<ConformanceError>().unwrap().clone()
+    }
+
+    #[test]
+    fn the_newer_features_need_their_version() {
+        use crate::viewer_preferences::{Duplex, PrintScaling, ViewerPreferences};
+        let scaling = ViewerPreferences { print_scaling: Some(PrintScaling::None), ..Default::default() };
+        let duplex = ViewerPreferences { duplex: Some(Duplex::Simplex), ..Default::default() };
+        let old = ViewerPreferences { fit_window: Some(true), ..Default::default() };
+        let mut v14 = context::<V14, NoStandard>();
+        v14.set_viewer_preferences(old.clone()).unwrap();
+        assert!(v14.set_viewer_preferences(scaling.clone()).is_err());
+        assert!(v14.require(Feature::SixteenBitImages).is_err());
+        assert!(v14.require(Feature::IccProfileV4).is_err());
+        let mut v16 = context::<V16, NoStandard>();
+        v16.set_viewer_preferences(scaling).unwrap();
+        assert!(v16.set_viewer_preferences(duplex.clone()).is_err());
+        v16.require(Feature::SixteenBitImages).unwrap();
+        v16.require(Feature::IccProfileV4).unwrap();
+        context::<V17, NoStandard>().set_viewer_preferences(duplex).unwrap();
+        // PDF/A-1 does not allow an ICC profile of version 4, 16-bit images are not forbidden by it
+        let pdfa1 = context::<V17, Pdfa1b>();
+        assert!(matches!(error(pdfa1.require(Feature::IccProfileV4)), ConformanceError::PdfA { .. }));
+        pdfa1.require(Feature::SixteenBitImages).unwrap();
+        context::<V17, Pdfa2b>().require(Feature::IccProfileV4).unwrap();
     }
 
     #[test]

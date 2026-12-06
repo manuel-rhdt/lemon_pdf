@@ -1439,7 +1439,7 @@ fn viewer_preferences_are_written_entry_by_entry() {
         assert!(preferences.get(b"ViewArea").is_err());
 
         let (_, document) = build_and_load(mode, |context| {
-            context.set_viewer_preferences(ViewerPreferences { fit_window: Some(true), ..Default::default() })
+            context.set_viewer_preferences(ViewerPreferences { fit_window: Some(true), ..Default::default() }).unwrap()
         });
         let preferences = document.catalog().unwrap().get(b"ViewerPreferences").unwrap();
         let preferences = document.dereference(preferences).unwrap().1.as_dict().unwrap();
