@@ -29,60 +29,46 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Read the versions
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          derive=$(sed -n 's/^version = "\(.*\)"$/\1/p' lemon_pdf_derive/Cargo.toml | head -1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "DERIVE_VERSION=$derive" >> "$GITHUB_ENV"
+
       # lemon_pdf's Cargo.toml pins the derive crate at a path AND a version, so a tag whose
       # versions disagree with each other would publish a lemon_pdf that cannot resolve.
       - name: Check the tag against the crate versions
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          derive=$(sed -n 's/^version = "\(.*\)"$/\1/p' lemon_pdf_derive/Cargo.toml | head -1)
-          if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
-            echo "tag ${GITHUB_REF_NAME} does not match the lemon_pdf version $version" >&2
+          if [ "v$VERSION" != "${GITHUB_REF_NAME}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match the lemon_pdf version $VERSION" >&2
             exit 1
           fi
-          if [ "$derive" != "$version" ]; then
-            echo "lemon_pdf is $version but lemon_pdf_derive is $derive; release them together" >&2
+          if [ "$DERIVE_VERSION" != "$VERSION" ]; then
+            echo "lemon_pdf is $VERSION but lemon_pdf_derive is $DERIVE_VERSION; release them together" >&2
             exit 1
           fi
-          echo "packaging $version"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "packaging $VERSION"
 
-      # The derive crate is not a workspace member, so package it by its own manifest and keep
-      # its tarball beside the repository, where `package` and `publish` of lemon_pdf find it
-      # with a patch (see below).
-      - name: Package the derive crate
+      # lemon_pdf is packaged, tested and published against the derive crate's own tarball, which
+      # is what a registry user gets: a file missing from it fails here. `--no-verify` and the
+      # patch because the derive crate is on crates.io only from the moment this job uploads it;
+      # the tarballs are built in the next step, and `cargo publish` of lemon_pdf builds them
+      # again once the derive crate is on the index.
+      - name: Package, test and document lemon_pdf against the derive tarball
         run: |
           cargo package --manifest-path lemon_pdf_derive/Cargo.toml
-          mkdir -p ../lemon_pdf_derive_package
-          cp -r lemon_pdf_derive/target/package/lemon_pdf_derive-* ../lemon_pdf_derive_package/
+          derive=$(ls -d lemon_pdf_derive/target/package/lemon_pdf_derive-*/ | head -1)
+          echo "packaging against $derive"
+          patch="patch.crates-io.lemon_pdf_derive.path='${derive%/}'"
 
-      # Packaged against the derive crate's tarball, which is what a registry user gets: a file
-      # missing from it fails here. `--no-verify` because the derive crate is not on crates.io
-      # yet, so a resolve against the registry index fails; the tarballs are tested in the next
-      # step and again by `cargo publish`, which also resolves and builds them.
-      - name: Package
-        run: |
-          cargo package -p lemon_pdf --no-verify \
-            --config "patch.crates-io.lemon_pdf_derive.path='$PWD/../lemon_pdf_derive_package/lemon_pdf_derive-$VERSION'"
-
-      - name: Test the packaged crates
-        run: |
-          mkdir -p ../lemon_pdf_derive_package
-          cp -r lemon_pdf_derive/target/package/lemon_pdf_derive-* ../lemon_pdf_derive_package/
-          derive=$(ls -d ../lemon_pdf_derive_package/lemon_pdf_derive-*/ | head -1)
+          cargo package -p lemon_pdf --no-verify --config "$patch"
+          cargo test -p lemon_pdf --config "$patch"
+          # docs.rs builds the published tarball; building it here catches a broken intra-doc link
+          # or a gated module that stops compiling before a release is tagged.
           crate=$(ls -d target/package/lemon_pdf-*/ | head -1)
-          echo "testing $derive and $crate"
-          cargo test --manifest-path "${derive}Cargo.toml"
-          cargo test --manifest-path "${crate}Cargo.toml" \
-            --config "patch.crates-io.lemon_pdf_derive.path='${derive%/}'"
-
-      # docs.rs builds the published tarball; building the same thing here catches a broken
-      # intra-doc link or a gated module that stops compiling before a release is tagged.
-      - name: Build the docs as docs.rs does
-        run: |
-          crate=$(ls -d target/package/lemon_pdf-*/ | head -1)
-          cargo doc --manifest-path "${crate}Cargo.toml" --no-deps \
-            --config "patch.crates-io.lemon_pdf_derive.path='$PWD/../lemon_pdf_derive_package/lemon_pdf_derive-$VERSION'"
+          cargo doc --manifest-path "${crate}Cargo.toml" --no-deps --config "$patch"
 
       # lemon_pdf depends on lemon_pdf_derive by version, so the derive crate has to be on the
       # registry before lemon_pdf's own `cargo publish` resolves it.
@@ -92,14 +78,28 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           if curl -fsS -A "lemon_pdf release workflow (https://github.com/manuel-rhdt/lemon_pdf)" \
-               "https://crates.io/api/v1/crates/lemon_pdf_derive/$VERSION" >/dev/null; then
-            echo "lemon_pdf_derive $VERSION is already on crates.io"
+               "https://crates.io/api/v1/crates/lemon_pdf_derive/$DERIVE_VERSION" >/dev/null; then
+            echo "lemon_pdf_derive $DERIVE_VERSION is already on crates.io"
             exit 0
           fi
           cargo publish --manifest-path lemon_pdf_derive/Cargo.toml --token "$CARGO_REGISTRY_TOKEN"
 
-      # lemon_pdf is published with the same patch the packaging steps used: the derive crate's
-      # local tarball, which is identical to what was just uploaded.
+      # The index can lag the upload; `cargo publish` waits for the dependency itself, this just
+      # keeps a slow index from looking like a failure of the upload above.
+      - name: Wait for lemon_pdf_derive to be indexed
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS -A "lemon_pdf release workflow (https://github.com/manuel-rhdt/lemon_pdf)" \
+                 "https://crates.io/api/v1/crates/lemon_pdf_derive/$DERIVE_VERSION" >/dev/null; then
+              echo "lemon_pdf_derive $DERIVE_VERSION is on the registry"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "lemon_pdf_derive $DERIVE_VERSION is not on the registry after 5 minutes" >&2
+          exit 1
+
       - name: Publish lemon_pdf
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -110,5 +110,4 @@ jobs:
             echo "lemon_pdf $VERSION is already on crates.io"
             exit 0
           fi
-          cargo publish -p lemon_pdf --token "$CARGO_REGISTRY_TOKEN" \
-            --config "patch.crates-io.lemon_pdf_derive.path='$PWD/../lemon_pdf_derive_package/lemon_pdf_derive-$VERSION'"
+          cargo publish -p lemon_pdf --token "$CARGO_REGISTRY_TOKEN"
