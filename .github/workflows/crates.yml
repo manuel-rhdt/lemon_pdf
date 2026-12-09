@@ -51,10 +51,14 @@ jobs:
       - name: Package the derive crate
         run: cargo package --manifest-path lemon_pdf_derive/Cargo.toml
 
-      # Packaged against the derive crate taken from target/package/, which is what `cargo package`
-      # does for a registry dependency: a file missing from the derive tarball fails here.
+      # Packaged against the derive crate's tarball, which is what a registry user gets: a file
+      # missing from it fails here. `--no-verify` because the derive crate is not on crates.io
+      # yet, so a resolve against the registry index fails; the tarballs are tested in the next
+      # step and again by `cargo publish`, which also resolves and builds them.
       - name: Package
-        run: cargo package -p lemon_pdf
+        run: |
+          derive=$(ls -d target/package/lemon_pdf_derive-*/ | head -1)
+          cargo package -p lemon_pdf --no-verify --config "patch.crates-io.lemon_pdf_derive.path='${derive%/}'"
 
       - name: Test the packaged crates
         run: |
