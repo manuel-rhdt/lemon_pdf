@@ -20,8 +20,12 @@ use lemon_pdf_derive::{PdfDictionary, PdfFormat};
 use crate as lemon_pdf;
 
 use crate::crossref::CrossRef;
-use crate::object::{Formatter, IndirectObject, IndirectReference, RawIndirectReference, TextString};
-use crate::names::{DestinationTree, Names};
+use crate::file_spec::{
+    AssociatedFileOptions, AssociatedFileRef, EmbeddedFileDict, EmbeddedFileParams, EmbeddedFileRef, FileSpec,
+    FileSpecRef,
+};
+use crate::object::{Formatter, IndirectObject, IndirectReference, RawIndirectReference, SerializationProfile, TextString};
+use crate::names::{DestinationTree, EmbeddedFilesTree, Names};
 use crate::page_labels::{PageLabel, PageLabelStyle};
 use crate::viewer_preferences::ViewerPreferences;
 use crate::output_intent::{IccProfileDict, OutputIntent, OutputIntentDesc};
@@ -42,6 +46,8 @@ pub enum Version {
     Pdf1_5,
     Pdf1_6,
     Pdf1_7,
+    /// PDF 2.0 (ISO 32000-2).
+    Pdf2_0,
 }
 
 impl Version {
@@ -51,6 +57,7 @@ impl Version {
             Version::Pdf1_5 => "%PDF-1.5",
             Version::Pdf1_6 => "%PDF-1.6",
             Version::Pdf1_7 => "%PDF-1.7",
+            Version::Pdf2_0 => "%PDF-2.0",
         }
     }
 }
@@ -207,6 +214,11 @@ pub(crate) struct DocumentCatalog {
     page_labels: Option<NumberTree<PageLabel>>,
     #[skip_if("Vec::is_empty")]
     output_intents: Vec<IndirectReference<OutputIntent>>,
+    /// The files that are associated with the document as a whole (`/AF`, PDF 2.0).
+    #[rename("AF")]
+    #[skip_if("Vec::is_empty")]
+    #[requires(crate::conformance::Feature::AssociatedFiles)]
+    af: Vec<AssociatedFileRef>,
 }
 
 /// How a viewer shows the document when it is opened (`/PageMode` of the catalog, ISO 32000-1,
@@ -326,6 +338,7 @@ impl<'a> DocumentContext<'a> {
             names: None,
             page_labels: None,
             output_intents: Vec::new(),
+            af: Vec::new(),
         });
         context
     }
@@ -382,7 +395,7 @@ impl<'a> DocumentContext<'a> {
     ) -> Result<(), Error> {
         self.start_pdf()?;
         let mut bytes = Vec::new();
-        object.write_indirect(&mut Formatter::new(&mut bytes).with_ascii(self.resolved.ascii_only))?;
+        object.write_indirect(&mut Formatter::new(&mut bytes).with_serialization(self.serialization_profile()))?;
 
         if self.resolved.object_streams && reference.1 == 0 && !T::IS_STREAM {
             self.pending_bytes += bytes.len();
@@ -566,6 +579,135 @@ impl<'a> DocumentContext<'a> {
         Ok((references.first().copied(), references.last().copied(), visible))
     }
 
+    /// Writes an embedded file stream (`EmbeddedFile`) with the data `bytes` and the dictionary
+    /// `dict` (the MIME type and the parameters), compressed if the document compresses its
+    /// streams, and returns the reference to it.
+    ///
+    /// The writer does not add where the file is associated or registered: see
+    /// [`write_file_spec`](Self::write_file_spec), [`write_associated_file`](Self::write_associated_file)
+    /// and [`register_embedded_file`](Self::register_embedded_file).
+    ///
+    /// The type of the compression depends on the profile (the document's), which is why this
+    /// is not `write_object`: it checks that the file allows embedded files.
+    pub fn write_embedded_file(&mut self, dict: EmbeddedFileDict, bytes: &[u8]) -> Result<EmbeddedFileRef, Error> {
+        self.require(crate::conformance::Feature::EmbeddedFiles)?;
+        let stream = self.encoded_stream(dict, bytes)?;
+        self.write_object(stream)
+    }
+
+    /// Writes a file specification (`FileSpec`) and returns the reference to it. A file
+    /// specification with `/AFRelationship` needs a file that allows associated files.
+    pub fn write_file_spec(&mut self, spec: FileSpec) -> Result<FileSpecRef, Error> {
+        self.require(crate::conformance::Feature::EmbeddedFiles)?;
+        if spec.relationship().is_some() {
+            self.require(crate::conformance::Feature::AssociatedFiles)?;
+        }
+        self.write_object(spec)
+    }
+
+    /// Writes an associated file: the data `bytes` as an embedded file stream with the type and
+    /// the metadata of `options`, and the file specification that refers to it with the
+    /// relationship of `options`. This is the one call for the common case; nothing is
+    /// attached to the document or put into a name tree by it: use
+    /// [`add_associated_file`](Self::add_associated_file) and
+    /// [`register_embedded_file`](Self::register_embedded_file) as the standard and the
+    /// document need them.
+    ///
+    /// The size of the parameters is the number of bytes of `bytes`, and the checksum its MD5
+    /// ([`md5`](crate::file_spec::md5)); the modification date is `options.mod_date`, and none
+    /// is invented.
+    pub fn write_associated_file(
+        &mut self,
+        bytes: &[u8],
+        options: AssociatedFileOptions,
+    ) -> Result<AssociatedFileRef, Error> {
+        self.require(crate::conformance::Feature::EmbeddedFiles)?;
+        self.require(crate::conformance::Feature::AssociatedFiles)?;
+        let size = i64::try_from(bytes.len()).map_err(|_| {
+            Error::new(std::io::ErrorKind::InvalidInput, "the embedded file is too large for the size parameter")
+        })?;
+        let params = EmbeddedFileParams {
+            size: Some(size),
+            mod_date: options.mod_date.clone(),
+            creation_date: None,
+            check_sum: Some(crate::object::ByteString(crate::file_spec::md5(bytes).to_vec())),
+        };
+        let mut dict = EmbeddedFileDict::new(options.media_type.clone());
+        dict.params = Some(params);
+        let stream = self.write_embedded_file(dict, bytes)?;
+        let mut spec = FileSpec::embedded(options.fallback(), options.filename.clone(), stream)
+            .with_relationship(options.relationship);
+        if let Some(description) = options.description.clone() {
+            spec = spec.with_description(description);
+        }
+        self.write_associated_file_spec(spec)
+    }
+
+    /// Writes the file specification `spec` as an associated file and returns the handle to it,
+    /// for a file specification that was built already (a shared stream, or a stream of its
+    /// own). Fails if the specification has no relationship: an `/AF` array may only hold
+    /// file specifications with one.
+    pub fn write_associated_file_spec(&mut self, spec: FileSpec) -> Result<AssociatedFileRef, Error> {
+        if spec.relationship().is_none() {
+            return Err(Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "an associated file needs a relationship (`FileSpec::with_relationship`)",
+            ));
+        }
+        Ok(AssociatedFileRef::new(self.write_file_spec(spec)?))
+    }
+
+    /// Associates the file `file` with the document as a whole (`/AF` of the catalog). It is
+    /// not a document attachment that viewers list: for that, see
+    /// [`register_embedded_file`](Self::register_embedded_file).
+    pub fn add_associated_file(&mut self, file: AssociatedFileRef) -> Result<(), Error> {
+        self.require(crate::conformance::Feature::AssociatedFiles)?;
+        if let Some(catalog) = self.document_catalog.as_mut() {
+            catalog.af.push(file);
+        }
+        Ok(())
+    }
+
+    /// Puts the file specification `file` into the `/Names /EmbeddedFiles` name tree of the
+    /// document, so that viewers list it as an attachment. The destinations that are set are
+    /// kept (and the embedded files when the destinations are set).
+    ///
+    /// A key that is already in the tree with another file specification is an error: the
+    /// older file is kept rather than silently replaced. The same file specification under the
+    /// same key again is fine.
+    pub fn register_embedded_file(&mut self, key: crate::object::ByteString, file: FileSpecRef) -> Result<(), Error> {
+        self.require(crate::conformance::Feature::EmbeddedFiles)?;
+        if let Some(catalog) = self.document_catalog.as_mut() {
+            let tree = catalog
+                .names
+                .get_or_insert_with(Names::default)
+                .embedded_files
+                .get_or_insert_with(EmbeddedFilesTree::default);
+            if let Some(existing) = tree.names.get(&key.0) {
+                if *existing != file {
+                    return Err(Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!(
+                            "the embedded files tree already has `{}` for another file specification",
+                            String::from_utf8_lossy(&key.0)
+                        ),
+                    ));
+                }
+                return Ok(());
+            }
+            tree.names.insert(key.0, file);
+        }
+        Ok(())
+    }
+
+    /// Writes a namespace dictionary (`/Type /Namespace`, PDF 2.0) and returns the reference to
+    /// it, for the `ns` of structure elements and attribute objects and for the `namespaces`
+    /// of the structure tree root (which has to list every namespace that is used).
+    pub fn write_namespace(&mut self, namespace: crate::structure_tree::Namespace) -> Result<crate::structure_tree::NamespaceRef, Error> {
+        self.require(crate::conformance::Feature::StructureNamespaces)?;
+        self.write_object(namespace)
+    }
+
     /// Sets the named destinations of the document (`/Names /Dests` of the catalog): a viewer
     /// that opens `document.pdf#name` jumps to the destination called `name`. The names are byte
     /// strings; if one is given more than once, the last destination counts. The pages that the
@@ -579,9 +721,10 @@ impl<'a> DocumentContext<'a> {
             return;
         }
         if let Some(catalog) = self.document_catalog.as_mut() {
-            catalog.names = Some(Names {
-                dests: Some(DestinationTree { names }),
-            });
+            catalog
+                .names
+                .get_or_insert_with(Names::default)
+                .dests = Some(DestinationTree { names });
         }
     }
 
@@ -716,11 +859,20 @@ impl<'a> DocumentContext<'a> {
     fn write_document_catalog(&mut self) -> Result<IndirectReference<DocumentCatalog>, Error> {
         let page_tree = std::mem::take(&mut self.page_tree);
         self.write_reserved_object(self.page_tree_reference(), page_tree)?;
-        let catalog = self.document_catalog.take().expect("No document catalog");
+        let mut catalog = self.document_catalog.take().expect("No document catalog");
         if let Some(preferences) = &catalog.viewer_preferences {
             for feature in preferences.features() {
                 self.require(feature)?;
             }
+        }
+        // PDF/A-4f wants the `EmbeddedFiles` name tree in the name dictionary, empty or not
+        // (ISO 19005-4, 6.9): the writer of a file of that level adds it.
+        if self.pdfa == Some(crate::conformance::PdfAPart::Part4f) {
+            catalog
+                .names
+                .get_or_insert_with(Names::default)
+                .embedded_files
+                .get_or_insert_with(EmbeddedFilesTree::default);
         }
         self.write_object(catalog)
     }
@@ -767,6 +919,16 @@ impl<'a> DocumentContext<'a> {
 
     pub(crate) fn current_offset(&self) -> u64 {
         self.output.offset()
+    }
+
+    /// What objects that are written may have, for `Formatter::with_profile`.
+    pub(crate) fn serialization_profile(&self) -> SerializationProfile {
+        SerializationProfile {
+            version: self.version,
+            pdfa: self.pdfa,
+            resolved: self.resolved,
+            checked: true,
+        }
     }
 }
 

@@ -580,12 +580,7 @@ fn tagged_pdf_catalog_entries_are_written() {
             let elem =
                 StructElem::new(StructType::Document, StructParent::Root(root_ref));
             let elem_ref = context.write_object(elem).unwrap();
-            let root = StructTreeRoot {
-                k: vec![elem_ref],
-                parent_tree: NumberTree::default(),
-                parent_tree_next_key: 0,
-                role_map: BTreeMap::new(),
-            };
+            let root = StructTreeRoot::new(vec![elem_ref], NumberTree::default(), 0);
             context.write_reserved_object(root_ref, root).unwrap();
             context.set_struct_tree_root(root_ref);
             context.set_marked(true);

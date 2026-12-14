@@ -11,6 +11,7 @@ pub enum Version {
     V15,
     V16,
     V17,
+    V20,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,10 +25,15 @@ pub enum Std {
     A3a,
     A3b,
     A3u,
+    A4,
+    A4e,
+    A4f,
 }
 
 impl Std {
-    pub const ALL: [Std; 9] = [Std::None, Std::A1a, Std::A1b, Std::A2a, Std::A2b, Std::A2u, Std::A3a, Std::A3b, Std::A3u];
+    pub const ALL: [Std; 12] = [
+        Std::None, Std::A1a, Std::A1b, Std::A2a, Std::A2b, Std::A2u, Std::A3a, Std::A3b, Std::A3u, Std::A4, Std::A4e, Std::A4f,
+    ];
 
     /// The flavour that veraPDF validates the standard with.
     pub fn flavour(self) -> Option<&'static str> {
@@ -41,12 +47,38 @@ impl Std {
             Std::A3a => Some("3a"),
             Std::A3b => Some("3b"),
             Std::A3u => Some("3u"),
+            Std::A4 => Some("4"),
+            Std::A4e => Some("4e"),
+            Std::A4f => Some("4f"),
         }
     }
 
     /// Whether the level needs a tagged PDF.
     pub fn needs_tags(self) -> bool {
         matches!(self, Std::A1a | Std::A2a | Std::A3a)
+    }
+
+    /// Whether the standard is PDF/A-4, which needs PDF 2.0 (and the version of the setup
+    /// must say V20).
+    pub fn is_pdf2(self) -> bool {
+        matches!(self, Std::A4 | Std::A4e | Std::A4f)
+    }
+}
+
+/// Whether `setup` is a combination that a profile exists for: PDF/A-4 with PDF 2.0, PDF/A-3
+/// with PDF 1.7, PDF/A-2 with PDF 1.5 or later (of 1.x), PDF/A-1 with any 1.x, anything with
+/// PDF 2.0 that has no standard.
+pub fn valid(setup: &Setup) -> bool {
+    match (setup.version, setup.standard) {
+        (_, Std::None) => true,
+        (Version::V14, Std::A1a | Std::A1b) => true,
+        (Version::V14, Std::A2a | Std::A2b | Std::A2u | Std::A3a | Std::A3b | Std::A3u | Std::A4 | Std::A4e | Std::A4f) => false,
+        (Version::V15 | Version::V16, Std::A1a | Std::A1b | Std::A2a | Std::A2b | Std::A2u) => true,
+        (Version::V15 | Version::V16, Std::A3a | Std::A3b | Std::A3u | Std::A4 | Std::A4e | Std::A4f) => false,
+        (Version::V17, Std::A1a | Std::A1b | Std::A2a | Std::A2b | Std::A2u | Std::A3a | Std::A3b | Std::A3u) => true,
+        (Version::V17, Std::A4 | Std::A4e | Std::A4f) => false,
+        (Version::V20, Std::A4 | Std::A4e | Std::A4f) => true,
+        (Version::V20, Std::A1a | Std::A1b | Std::A2a | Std::A2b | Std::A2u | Std::A3a | Std::A3b | Std::A3u) => false,
     }
 }
 
@@ -69,12 +101,12 @@ impl Setup {
     }
 }
 
-fn plain<V: PdfVersion, S: Standard, E: Encoding>(profile: OutputProfile<V, S, E>, setup: &Setup) -> WriterConfig {
+fn plain<V: PdfVersion, S: StandardFor<V>, E: Encoding>(profile: OutputProfile<V, S, E>, setup: &Setup) -> WriterConfig {
     let profile = if setup.compress { profile.enable_compression() } else { profile };
     profile.config()
 }
 
-fn compact<V: AtLeast15, S: AllowsObjectStreams>(profile: OutputProfile<V, S>, setup: &Setup) -> WriterConfig {
+fn compact<V: AtLeast15, S: AllowsObjectStreams + StandardFor<V>>(profile: OutputProfile<V, S>, setup: &Setup) -> WriterConfig {
     let profile = if setup.compress { profile.enable_compression() } else { profile };
     let profile = if setup.object_streams {
         profile.enable_object_streams()
@@ -129,30 +161,18 @@ pub fn config(setup: &Setup) -> WriterConfig {
         (Version::V14, Std::None) => ascii_or_not!(setup, V14, NoStandard),
         (Version::V14, Std::A1a) => without_streams!(setup, V14, Pdfa1a),
         (Version::V14, Std::A1b) => without_streams!(setup, V14, Pdfa1b),
-        (Version::V14, Std::A2a) => without_streams!(setup, V14, Pdfa2a),
-        (Version::V14, Std::A2b) => without_streams!(setup, V14, Pdfa2b),
-        (Version::V14, Std::A2u) => without_streams!(setup, V14, Pdfa2u),
-        (Version::V14, Std::A3a) => without_streams!(setup, V14, Pdfa3a),
-        (Version::V14, Std::A3b) => without_streams!(setup, V14, Pdfa3b),
-        (Version::V14, Std::A3u) => without_streams!(setup, V14, Pdfa3u),
         (Version::V15, Std::None) => ascii_or_compact!(setup, V15, NoStandard),
         (Version::V15, Std::A1a) => without_streams!(setup, V15, Pdfa1a),
         (Version::V15, Std::A1b) => without_streams!(setup, V15, Pdfa1b),
         (Version::V15, Std::A2a) => with_streams!(setup, V15, Pdfa2a),
         (Version::V15, Std::A2b) => with_streams!(setup, V15, Pdfa2b),
         (Version::V15, Std::A2u) => with_streams!(setup, V15, Pdfa2u),
-        (Version::V15, Std::A3a) => with_streams!(setup, V15, Pdfa3a),
-        (Version::V15, Std::A3b) => with_streams!(setup, V15, Pdfa3b),
-        (Version::V15, Std::A3u) => with_streams!(setup, V15, Pdfa3u),
         (Version::V16, Std::None) => ascii_or_compact!(setup, V16, NoStandard),
         (Version::V16, Std::A1a) => without_streams!(setup, V16, Pdfa1a),
         (Version::V16, Std::A1b) => without_streams!(setup, V16, Pdfa1b),
         (Version::V16, Std::A2a) => with_streams!(setup, V16, Pdfa2a),
         (Version::V16, Std::A2b) => with_streams!(setup, V16, Pdfa2b),
         (Version::V16, Std::A2u) => with_streams!(setup, V16, Pdfa2u),
-        (Version::V16, Std::A3a) => with_streams!(setup, V16, Pdfa3a),
-        (Version::V16, Std::A3b) => with_streams!(setup, V16, Pdfa3b),
-        (Version::V16, Std::A3u) => with_streams!(setup, V16, Pdfa3u),
         (Version::V17, Std::None) => ascii_or_compact!(setup, V17, NoStandard),
         (Version::V17, Std::A1a) => without_streams!(setup, V17, Pdfa1a),
         (Version::V17, Std::A1b) => without_streams!(setup, V17, Pdfa1b),
@@ -162,5 +182,17 @@ pub fn config(setup: &Setup) -> WriterConfig {
         (Version::V17, Std::A3a) => with_streams!(setup, V17, Pdfa3a),
         (Version::V17, Std::A3b) => with_streams!(setup, V17, Pdfa3b),
         (Version::V17, Std::A3u) => with_streams!(setup, V17, Pdfa3u),
+        (Version::V20, Std::None) => ascii_or_compact!(setup, V20, NoStandard),
+        (Version::V20, Std::A4) => with_streams!(setup, V20, Pdfa4),
+        (Version::V20, Std::A4e) => with_streams!(setup, V20, Pdfa4e),
+        (Version::V20, Std::A4f) => with_streams!(setup, V20, Pdfa4f),
+        // combinations that no profile can be (the strategy does not make them; `config` is
+        // total for the value types)
+        (Version::V14, Std::A2a | Std::A2b | Std::A2u | Std::A3a | Std::A3b | Std::A3u | Std::A4 | Std::A4e | Std::A4f)
+        | (Version::V15 | Version::V16, Std::A3a | Std::A3b | Std::A3u | Std::A4 | Std::A4e | Std::A4f)
+        | (Version::V17, Std::A4 | Std::A4e | Std::A4f)
+        | (Version::V20, Std::A1a | Std::A1b | Std::A2a | Std::A2b | Std::A2u | Std::A3a | Std::A3b | Std::A3u) => {
+            panic!("no profile: {:?} with PDF/A-{:?}", setup.version, setup.standard)
+        }
     }
 }

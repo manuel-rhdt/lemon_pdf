@@ -25,7 +25,8 @@ parsing, and it does not subset fonts: you bring the font program (see
 Covered: pages and content streams, the 14 standard fonts, Type 0 / CIDFont
 structures, images (soft masks, ICC-based colour), axial, radial and mesh
 shadings, tiling patterns, annotations and destinations, outlines, page labels,
-tagged-PDF structure trees, XMP metadata and output intents.
+tagged-PDF structure trees (with the namespaces, roles and attributes of PDF 2.0),
+embedded and associated files, XMP metadata and output intents.
 
 ```rust
 use lemon_pdf::pagetree::Page;
@@ -44,14 +45,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-See `examples/` for text, graphics, shadings and soft masks.
+See `examples/` for text, graphics, shadings, soft masks, associated files
+(`associated_files.rs`) and native MathML tagging (`native_mathml.rs`).
 
 ## Output profiles
 
 How a file is written is chosen with an `OutputProfile<Version, Standard, Encoding>`, whose
-types are the version of PDF (`V14`..`V17`), the level of PDF/A (`standard::Pdfa2b`, ...) and
-the encoding (`Binary` or `AsciiOnly`, which has no PDF/A level: every stream in base 85, no binary marker, no object or
-cross-reference streams). A new profile has no optional feature on, and `recommended()` has the
+types are the version of PDF (`V14`..`V17`, `V20` for PDF 2.0), the level of PDF/A
+(`standard::Pdfa2b`, ..., `standard::Pdfa4`, `Pdfa4e`, `Pdfa4f`) and the encoding (`Binary` or `AsciiOnly`, which has no PDF/A level: every stream in base 85, no binary marker, no object or
+cross-reference streams). A level and a version have to fit: PDF/A-1 to -3 are PDF 1.n files
+and PDF/A-4 is PDF 2.0, and the combination that does not fit does not compile. A new profile has no optional feature on, and `recommended()` has the
 ones that its types allow (compressed streams, object streams). Features are switched on
 with methods (`enable_compression`, `enable_compression_with(FlateLevel)`,
 `enable_xref_streams`, `enable_object_streams`) that only exist for the profiles that support
@@ -60,6 +63,40 @@ them: cross-reference streams and object streams (which bring the former with th
 (`WriterConfig`), says which features are on, and is the only way to make the configuration
 that `DocumentContext::new` takes. A program that learns the level when it runs matches on it
 and makes the profile of each case.
+
+## Embedded and associated files
+
+A file that is embedded in a PDF is an `EmbeddedFile` stream (`EmbeddedFileDict`: the MIME type
+and the size, dates and checksum of the data), named by a `FileSpec` (the names, a description
+and the reference to the stream). A file specification with an `/AFRelationship` is an
+*associated file*: it says how the file relates to the object that refers to it, in the `AF`
+array of a structure element (`StructElem::af`), or of the document catalog
+(`DocumentContext::add_associated_file`). `DocumentContext::write_associated_file` writes the
+stream and the file specification in one call and returns the `AssociatedFileRef` that the
+arrays take. Registration as a document attachment (`/Names /EmbeddedFiles`) is separate:
+`DocumentContext::register_embedded_file`, and a name that is already taken by another file
+is an error. The file bytes and their metadata are the caller's: the writer records the size
+and the checksum (MD5) of what it is given and never invents a date.
+
+Associated files and the namespaces of PDF 2.0 need PDF 2.0, except associated files in
+PDF/A-3, which has five relationships (not `EncryptedPayload`, `FormData` and `Schema`) and
+wants every embedded file associated. PDF/A-4 has no embedded files but PDF/A-4f has them.
+
+## Structure namespaces
+
+A structure element is in the default standard structure namespace of PDF 1.7
+(`http://iso.org/pdf/ssn`) unless it has a namespace (`StructElem::ns`). PDF 2.0 adds the
+standard structure namespace of PDF 2.0 (`http://iso.org/pdf2/ssn`) with its own roles
+(`Title`, `Aside`, `DocumentFragment`, `FENote`, `Sub`, `Em`, `Strong`, `Artifact`, `Hn`
+above `H6`), MathML (`http://www.w3.org/1998/Math/MathML`) and custom namespaces. They are
+`Namespace` dictionaries, written with `DocumentContext::write_namespace` and listed in
+`StructTreeRoot::namespaces`; a namespace may map its roles to other namespaces
+(`/RoleMapNS`). A structure element in a namespace can have any name of it
+(`StructType::Other`), like the MathML `math`, `mfrac` or `mo`; its attributes are in an
+`AttributeObject::namespaced` (`/O /NSO` and `/NS`). The writer does not parse or map the
+names of a namespace: the caller supplies the roles and attributes that the namespace
+defines. The structure tree root can have an `IDTree` (the `ID` of elements to the elements)
+and elements can refer to other elements (`StructElem::references`, `/Ref`).
 
 ## Fonts
 
@@ -84,7 +121,7 @@ What the writer does check is tested with random documents (`tests/properties.rs
 [proptest](https://docs.rs/proptest)): what a profile forbids is refused and nothing else, what
 is written loads again with the structure that the profile enables, and the structure tree
 agrees with the marked content of the pages. `tests/verapdf.rs` writes random documents for every
-level of PDF/A (`1a` to `3u`) and for PDF/UA-1, and validates them with veraPDF; it is skipped unless `VERAPDF_LIB` is
+level of PDF/A (`1a` to `3u` and `4`, `4e`, `4f`) and for PDF/UA-1, and validates them with veraPDF; it is skipped unless `VERAPDF_LIB` is
 the directory with the jars, which `tools/fetch_verapdf.sh DIR` downloads to `DIR/lib`. The documents have
 paths, images, transparency (where allowed), links, text in a font that the tests make
 (`tests/common/font.rs`: a TrueType font with boxes for glyphs, embedded as a CIDFont with a `ToUnicode` map), outlines, page labels, viewer

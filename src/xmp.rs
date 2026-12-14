@@ -7,7 +7,7 @@
 
 use std::fmt::Write as _;
 
-use crate::conformance::PdfALevel;
+use crate::conformance::{PdfAConformance, PdfALevel};
 
 /// The properties of the metadata. Every one is optional; the dates are as XMP writes them
 /// (ISO 8601, like `2024-03-05T14:30:07Z`).
@@ -77,13 +77,27 @@ impl XmpMetadata {
             let _ = writeln!(properties, "   <pdfuaid:part>{part}</pdfuaid:part>");
         }
         if let Some(level) = pdfa {
-            // ISO 19005-2 and -3, 6.6.4: the identification of the file
-            let _ = write!(
-                properties,
-                "   <pdfaid:part>{}</pdfaid:part>\n   <pdfaid:conformance>{}</pdfaid:conformance>\n",
-                level.part().number(),
-                level.conformance()
-            );
+            // ISO 19005-2 and -3, 6.6.4, and ISO 19005-4, 6.7.3: the identification of the file.
+            // Part 4 identifies the revision of the standard (`pdfaid:rev`, 2020) and has no
+            // conformance letter, except the E and F of its levels.
+            let part = level.part();
+            let mut identification = format!("   <pdfaid:part>{}</pdfaid:part>\n", part.number());
+            if part.is_pdf2() {
+                identification.push_str("   <pdfaid:rev>2020</pdfaid:rev>\n");
+            }
+            let conformance = match level {
+                PdfALevel::Pdfa4e => Some("E"),
+                PdfALevel::Pdfa4f => Some("F"),
+                _ => level.conformance().map(|conformance| match conformance {
+                    PdfAConformance::A => "A",
+                    PdfAConformance::B => "B",
+                    PdfAConformance::U => "U",
+                }),
+            };
+            if let Some(conformance) = conformance {
+                identification.push_str(&format!("   <pdfaid:conformance>{conformance}</pdfaid:conformance>\n"));
+            }
+            properties.push_str(&identification);
             if self.pdfua_part.is_some() {
                 properties += PDFUA_EXTENSION_SCHEMA;
             }
@@ -182,6 +196,20 @@ mod tests {
     }
 
     #[test]
+    fn pdfa4_is_identified_by_part_and_revision() {
+        let xml = XmpMetadata::default().to_xml(Some(PdfALevel::Pdfa4));
+        assert!(xml.contains("<pdfaid:part>4</pdfaid:part>") && xml.contains("<pdfaid:rev>2020</pdfaid:rev>"));
+        assert!(!xml.contains("pdfaid:conformance"));
+        let f = XmpMetadata::default().to_xml(Some(PdfALevel::Pdfa4f));
+        assert!(f.contains("<pdfaid:part>4</pdfaid:part>") && f.contains("<pdfaid:conformance>F</pdfaid:conformance>"));
+        let e = XmpMetadata::default().to_xml(Some(PdfALevel::Pdfa4e));
+        assert!(e.contains("<pdfaid:conformance>E</pdfaid:conformance>"));
+        // older parts have no `rev`
+        let two = XmpMetadata::default().to_xml(Some(PdfALevel::Pdfa2b));
+        assert!(two.contains("<pdfaid:part>2</pdfaid:part>") && !two.contains("pdfaid:rev"));
+    }
+
+    #[test]
     fn pdfua_in_a_pdfa_file_declares_its_schema() {
         let metadata = XmpMetadata { pdfua_part: Some(1), ..Default::default() };
         assert!(metadata.to_xml(Some(level("3a"))).contains("<pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>"));
@@ -199,7 +227,7 @@ mod tests {
     #[test]
     fn levels() {
         assert_eq!(level("1b").part(), PdfAPart::Part1);
-        assert_eq!(level("PDF/A-2U").conformance(), PdfAConformance::U);
+        assert_eq!(level("PDF/A-2U").conformance(), Some(PdfAConformance::U));
         assert_eq!(level("3a").to_string(), "PDF/A-3a");
         assert!(level("2a").needs_tags() && !level("2b").needs_tags());
         assert!("1u".parse::<PdfALevel>().is_err());
@@ -207,6 +235,16 @@ mod tests {
         assert!("2bb".parse::<PdfALevel>().is_err());
         assert!("2".parse::<PdfALevel>().is_err());
         assert_eq!(PdfALevel::Pdfa2b.part(), PdfAPart::Part2);
-        const _: () = assert!(matches!(PdfALevel::Pdfa3u.conformance(), PdfAConformance::U));
+        const _: () = assert!(matches!(PdfALevel::Pdfa3u.conformance(), Some(PdfAConformance::U)));
+        // part 4: no conformance letter except the levels E and F of 4e and 4f
+        assert_eq!(level("4").conformance(), None);
+        assert_eq!(level("PDF/A-4").to_string(), "PDF/A-4");
+        assert_eq!(level("4e").to_string(), "PDF/A-4e");
+        assert_eq!(level("4f").to_string(), "PDF/A-4f");
+        assert_eq!(level("4e").part(), PdfAPart::Part4e);
+        assert_eq!(level("4f").part(), PdfAPart::Part4f);
+        assert_eq!(level("4f").part().number(), 4);
+        assert!("4a".parse::<PdfALevel>().is_err());
+        assert!("4x".parse::<PdfALevel>().is_err());
     }
 }

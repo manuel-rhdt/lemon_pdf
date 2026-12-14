@@ -27,23 +27,41 @@ pub enum PdfAPart {
     Part2,
     /// ISO 19005-3: like part 2, with embedded files.
     Part3,
+    /// ISO 19005-4: based on PDF 2.0. Without embedded files unless it has level F.
+    Part4,
+    /// ISO 19005-4, level E: like part 4, with 3D, rich media and some other content of
+    /// engineering documents.
+    Part4e,
+    /// ISO 19005-4, level F: like part 4, with embedded files.
+    Part4f,
 }
 
 impl fmt::Display for PdfAPart {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "PDF/A-{}", match self { PdfAPart::Part1 => 1, PdfAPart::Part2 => 2, PdfAPart::Part3 => 3 })
+        match self {
+            PdfAPart::Part4e => write!(f, "PDF/A-4e"),
+            PdfAPart::Part4f => write!(f, "PDF/A-4f"),
+            part => write!(f, "PDF/A-{}", part.number()),
+        }
     }
 }
 
 impl PdfAPart {
-    /// The number of the part: 1, 2 or 3.
+    /// The number of the part: 1, 2, 3 or 4 (also for the levels E and F of part 4).
     pub fn number(self) -> u8 {
         match self {
             PdfAPart::Part1 => 1,
             PdfAPart::Part2 => 2,
             PdfAPart::Part3 => 3,
+            PdfAPart::Part4 | PdfAPart::Part4e | PdfAPart::Part4f => 4,
         }
     }
+
+    /// Whether the part is PDF/A-4, which is based on PDF 2.0.
+    pub fn is_pdf2(self) -> bool {
+        matches!(self, PdfAPart::Part4 | PdfAPart::Part4e | PdfAPart::Part4f)
+    }
+
 }
 
 /// The conformance level of a part of PDF/A: how much of the standard a file keeps to.
@@ -61,6 +79,9 @@ pub enum PdfAConformance {
 /// that no other combination can be made (part 1 has no level U). This is what the XMP metadata of
 /// a file says (`pdfaid:part` and `pdfaid:conformance`).
 ///
+/// Part 4 has no levels A, B and U: `Pdfa4` is PDF/A-4 (no conformance level), `Pdfa4e` and
+/// `Pdfa4f` are its levels E and F (`pdfaid:rev` is 2020 for the three).
+///
 /// ```compile_fail
 /// let _ = lemon_pdf::conformance::PdfALevel::Pdfa1u;
 /// ```
@@ -74,6 +95,12 @@ pub enum PdfALevel {
     Pdfa3a,
     Pdfa3b,
     Pdfa3u,
+    /// PDF/A-4 (ISO 19005-4), without the levels E and F.
+    Pdfa4,
+    /// PDF/A-4e: 3D, rich media and other content of engineering documents.
+    Pdfa4e,
+    /// PDF/A-4f: with embedded files of any kind.
+    Pdfa4f,
 }
 
 impl fmt::Display for PdfAConformance {
@@ -92,35 +119,46 @@ impl PdfALevel {
             PdfALevel::Pdfa1a | PdfALevel::Pdfa1b => PdfAPart::Part1,
             PdfALevel::Pdfa2a | PdfALevel::Pdfa2b | PdfALevel::Pdfa2u => PdfAPart::Part2,
             PdfALevel::Pdfa3a | PdfALevel::Pdfa3b | PdfALevel::Pdfa3u => PdfAPart::Part3,
+            PdfALevel::Pdfa4 => PdfAPart::Part4,
+            PdfALevel::Pdfa4e => PdfAPart::Part4e,
+            PdfALevel::Pdfa4f => PdfAPart::Part4f,
         }
     }
 
-    pub const fn conformance(self) -> PdfAConformance {
+    /// The conformance level of parts 1 to 3; `None` for part 4, which has none (its levels E
+    /// and F are parts of their own: `PdfAPart::Part4e` and `Part4f`).
+    pub const fn conformance(self) -> Option<PdfAConformance> {
         match self {
-            PdfALevel::Pdfa1a | PdfALevel::Pdfa2a | PdfALevel::Pdfa3a => PdfAConformance::A,
-            PdfALevel::Pdfa1b | PdfALevel::Pdfa2b | PdfALevel::Pdfa3b => PdfAConformance::B,
-            PdfALevel::Pdfa2u | PdfALevel::Pdfa3u => PdfAConformance::U,
+            PdfALevel::Pdfa1a | PdfALevel::Pdfa2a | PdfALevel::Pdfa3a => Some(PdfAConformance::A),
+            PdfALevel::Pdfa1b | PdfALevel::Pdfa2b | PdfALevel::Pdfa3b => Some(PdfAConformance::B),
+            PdfALevel::Pdfa2u | PdfALevel::Pdfa3u => Some(PdfAConformance::U),
+            PdfALevel::Pdfa4 | PdfALevel::Pdfa4e | PdfALevel::Pdfa4f => None,
         }
     }
 
     /// Whether the level needs a tagged PDF (level A). The writer does not check that the
     /// document has a structure tree.
     pub const fn needs_tags(self) -> bool {
-        matches!(self.conformance(), PdfAConformance::A)
+        matches!(self.conformance(), Some(PdfAConformance::A))
     }
 }
 
 impl fmt::Display for PdfALevel {
-    /// As the standard says it: `PDF/A-2b`.
+    /// As the standard says it: `PDF/A-2b`, `PDF/A-4f`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", self.part(), self.conformance().to_string().to_ascii_lowercase())
+        write!(f, "{}", self.part())?;
+        match self.conformance() {
+            Some(conformance) => write!(f, "{}", conformance.to_string().to_ascii_lowercase()),
+            None => Ok(()),
+        }
     }
 }
 
 impl std::str::FromStr for PdfALevel {
     type Err = String;
 
-    /// `1b`, `2U`, `3a`; the case does not matter, and a leading `pdfa-` or `pdf/a-` is allowed.
+    /// `1b`, `2U`, `3a`, `4`, `4e`, `4f`; the case does not matter, and a leading `pdfa-` or
+    /// `pdf/a-` is allowed.
     fn from_str(text: &str) -> Result<Self, String> {
         let lower = text.trim().to_ascii_lowercase();
         let digits = lower.strip_prefix("pdf/a-").or_else(|| lower.strip_prefix("pdfa-")).unwrap_or(&lower);
@@ -129,16 +167,17 @@ impl std::str::FromStr for PdfALevel {
             Some('1') => PdfAPart::Part1,
             Some('2') => PdfAPart::Part2,
             Some('3') => PdfAPart::Part3,
-            _ => return Err(format!("`{text}` is not a level of PDF/A (1a, 1b, 2a, 2b, 2u, 3a, 3b or 3u)")),
+            Some('4') => return parse_pdfa4(text, chars.as_str()),
+            _ => return Err(format!("`{text}` is not a level of PDF/A (1a, 1b, 2a, 2b, 2u, 3a, 3b, 3u, 4, 4e or 4f)")),
         };
         let conformance = match chars.next() {
             Some('a') => PdfAConformance::A,
             Some('b') => PdfAConformance::B,
             Some('u') => PdfAConformance::U,
-            _ => return Err(format!("`{text}` is not a level of PDF/A (1a, 1b, 2a, 2b, 2u, 3a, 3b or 3u)")),
+            _ => return Err(format!("`{text}` is not a level of PDF/A (1a, 1b, 2a, 2b, 2u, 3a, 3b, 3u, 4, 4e or 4f)")),
         };
         if chars.next().is_some() {
-            return Err(format!("`{text}` is not a level of PDF/A (1a, 1b, 2a, 2b, 2u, 3a, 3b or 3u)"));
+            return Err(format!("`{text}` is not a level of PDF/A (1a, 1b, 2a, 2b, 2u, 3a, 3b, 3u, 4, 4e or 4f)"));
         }
         Ok(match (part, conformance) {
             (PdfAPart::Part1, PdfAConformance::A) => PdfALevel::Pdfa1a,
@@ -150,7 +189,18 @@ impl std::str::FromStr for PdfALevel {
             (PdfAPart::Part3, PdfAConformance::A) => PdfALevel::Pdfa3a,
             (PdfAPart::Part3, PdfAConformance::B) => PdfALevel::Pdfa3b,
             (PdfAPart::Part3, PdfAConformance::U) => PdfALevel::Pdfa3u,
+            (PdfAPart::Part4 | PdfAPart::Part4e | PdfAPart::Part4f, _) => unreachable!(),
         })
+    }
+}
+
+/// `4`, `4e` or `4f`, after the `4`.
+fn parse_pdfa4(text: &str, rest: &str) -> Result<PdfALevel, String> {
+    match rest {
+        "" => Ok(PdfALevel::Pdfa4),
+        "e" => Ok(PdfALevel::Pdfa4e),
+        "f" => Ok(PdfALevel::Pdfa4f),
+        _ => Err(format!("`{text}` is not a level of PDF/A (1a, 1b, 2a, 2b, 2u, 3a, 3b, 3u, 4, 4e or 4f)")),
     }
 }
 
@@ -175,6 +225,23 @@ pub enum Feature {
     ViewerPrintOptions,
     /// A font whose program is not in the file (the 14 standard fonts of `BuiltInFont`).
     UnembeddedFont,
+    /// An embedded file (`/EF` of a file specification and `/Names /EmbeddedFiles`).
+    EmbeddedFiles,
+    /// An associated file: a file specification with an `/AFRelationship` entry, referred to
+    /// from an `/AF` array (PDF 2.0, or PDF/A-3, which wants it for every embedded file, and
+    /// PDF/A-4f).
+    AssociatedFiles,
+    /// A namespace dictionary and the `/NS` entries of structure elements and attribute objects,
+    /// and `/RoleMapNS` (PDF 2.0).
+    StructureNamespaces,
+    /// The structure types of PDF 2.0 (`Title`, `Aside`, `DocumentFragment`, `FENote`, `Sub`,
+    /// `Em`, `Strong`, `Artifact`, `Hn` above `H6`).
+    StructureTypes2,
+    /// Structure element references: the `/Ref` entry of a structure element (PDF 2.0).
+    StructureReferences,
+    /// The `/AFRelationship` values that PDF 2.0 adds to the ones of PDF/A-3: `EncryptedPayload`,
+    /// `FormData` and `Schema`.
+    AfRelationshipPdf2,
 }
 
 impl Feature {
@@ -189,6 +256,12 @@ impl Feature {
             Feature::ViewerPrintScaling => "the viewer preference PrintScaling",
             Feature::ViewerPrintOptions => "the viewer preferences Duplex, PickTrayByPDFSize, PrintPageRange and NumCopies",
             Feature::UnembeddedFont => "a font that is not embedded",
+            Feature::EmbeddedFiles => "an embedded file",
+            Feature::AssociatedFiles => "an associated file",
+            Feature::StructureNamespaces => "a structure namespace",
+            Feature::StructureTypes2 => "a structure type of PDF 2.0",
+            Feature::StructureReferences => "structure element references",
+            Feature::AfRelationshipPdf2 => "the associated file relationship EncryptedPayload, FormData or Schema",
         }
     }
 
@@ -202,6 +275,12 @@ impl Feature {
             Feature::ViewerPrintScaling => Version::Pdf1_6,
             Feature::ViewerPrintOptions => Version::Pdf1_7,
             Feature::UnembeddedFont => Version::Pdf1_4,
+            Feature::EmbeddedFiles => Version::Pdf1_4,
+            Feature::AssociatedFiles
+            | Feature::StructureNamespaces
+            | Feature::StructureTypes2
+            | Feature::StructureReferences
+            | Feature::AfRelationshipPdf2 => Version::Pdf2_0,
         }
     }
 
@@ -218,8 +297,40 @@ impl Feature {
             (Feature::IccProfileV4, PdfAPart::Part1) => Some("ISO 19005-1 only allows ICC profiles of version 2"),
             // ISO 19005-1, 6.3.4, and the same in the later parts
             (Feature::UnembeddedFont, _) => Some("all fonts have to be embedded (ISO 19005, 6.3.4 / 6.2.11.4.1)"),
+            // ISO 19005-1, 6.8 and ISO 19005-2, 6.8: a file of part 1 or 2 has no embedded files
+            (Feature::EmbeddedFiles, PdfAPart::Part1 | PdfAPart::Part2) => {
+                Some("ISO 19005-1 and -2, 6.8 forbid embedded files")
+            }
+            // ISO 19005-4, 6.9: PDF/A-4 has no file specifications; only level F has embedded files
+            (Feature::EmbeddedFiles, PdfAPart::Part4 | PdfAPart::Part4e) => {
+                Some("PDF/A-4 has no embedded files unless it has level F (ISO 19005-4, 6.9 and Annex A)")
+            }
+            // ISO 19005-3, 6.8: every embedded file of PDF/A-3 is an associated file. The other
+            // parts have no associated files either (ISO 19005-4, 6.9: PDF/A-4f has them).
+            (Feature::AssociatedFiles, PdfAPart::Part1 | PdfAPart::Part2 | PdfAPart::Part4 | PdfAPart::Part4e) => {
+                Some("only PDF/A-3 and PDF/A-4f have associated files (ISO 19005-3, 6.8; ISO 19005-4, 6.9)")
+            }
+            // ISO 19005-3, Annex E: PDF/A-3 knows five relationships
+            (Feature::AfRelationshipPdf2, PdfAPart::Part1 | PdfAPart::Part2 | PdfAPart::Part3) => {
+                Some("ISO 19005-3, Annex E allows only Source, Data, Alternative, Supplement and Unspecified")
+            }
             _ => None,
         }
+    }
+}
+
+impl Feature {
+    /// Whether a file of `pdfa` decides about the feature itself, although its
+    /// [`min_version`](Self::min_version) is newer than the version of the file: PDF/A-3 is
+    /// PDF 1.7 and makes every embedded file an associated file, with PDF 2.0's
+    /// `/AFRelationship` and `/AF` entries (ISO 19005-3, 6.8 and Annex E), of which it has five
+    /// relationships. Its rules ([`pdfa_reason`](Self::pdfa_reason)) are what refuse or allow
+    /// them, not the version. The other features whose minimum version is PDF 2.0 are not in a
+    /// file of an older version under PDF/A-3: the namespaces and structure types of PDF 2.0
+    /// are not PDF 1.7.
+    pub fn allowed_by_standard(self, pdfa: Option<PdfAPart>) -> bool {
+        matches!(self, Feature::AssociatedFiles | Feature::AfRelationshipPdf2)
+            && pdfa == Some(PdfAPart::Part3)
     }
 }
 
@@ -257,7 +368,7 @@ impl Feature {
     /// Whether a file of `version`, written for `pdfa` (if it is), may have the feature.
     pub fn check(self, version: Version, pdfa: Option<PdfAPart>) -> Result<(), ConformanceError> {
         let required = self.min_version();
-        if version < required {
+        if version < required && !self.allowed_by_standard(pdfa) {
             return Err(ConformanceError::Version { feature: self, required, actual: version });
         }
         if let Some(part) = pdfa {
@@ -278,6 +389,16 @@ pub(crate) struct Resolved {
     /// The cross-reference information is a stream.
     pub xref_streams: bool,
     pub compression: Option<FlateLevel>,
+}
+
+impl Resolved {
+    /// The profile features of no configuration at all, for a `Formatter` outside a document.
+    pub(crate) const UNCHECKED: Resolved = Resolved {
+        ascii_only: false,
+        object_streams: false,
+        xref_streams: false,
+        compression: None,
+    };
 }
 
 /// The configuration of a document: the version of the file, the level of PDF/A, and what is
@@ -408,6 +529,8 @@ pub trait AtLeast15: AtLeast14 {}
 pub trait AtLeast16: AtLeast15 {}
 /// PDF 1.7 or later.
 pub trait AtLeast17: AtLeast16 {}
+/// PDF 2.0 or later.
+pub trait AtLeast20: AtLeast17 {}
 
 macro_rules! ladder {
     ($($(#[$doc:meta])* $name:ident = $version:ident: $($rung:ident),*;)*) => {$(
@@ -430,6 +553,8 @@ ladder! {
     V16 = Pdf1_6: AtLeast14, AtLeast15, AtLeast16;
     /// PDF 1.7.
     V17 = Pdf1_7: AtLeast14, AtLeast15, AtLeast16, AtLeast17;
+    /// PDF 2.0.
+    V20 = Pdf2_0: AtLeast14, AtLeast15, AtLeast16, AtLeast17, AtLeast20;
 }
 
 /// A standard that a document conforms to, as a type, for [`OutputProfile`].
@@ -493,6 +618,12 @@ pub mod standard {
         Pdfa3b: yes;
         /// PDF/A-3u (ISO 19005-3): text in Unicode.
         Pdfa3u: yes;
+        /// PDF/A-4 (ISO 19005-4): PDF 2.0.
+        Pdfa4: yes;
+        /// PDF/A-4e (ISO 19005-4, Annex B): 3D, rich media and more.
+        Pdfa4e: yes;
+        /// PDF/A-4f (ISO 19005-4, Annex A): with embedded files.
+        Pdfa4f: yes;
     }
 }
 
@@ -585,13 +716,13 @@ pub struct OutputProfile<V: PdfVersion, S: Standard = NoStandard, E: Encoding = 
     profile: std::marker::PhantomData<(V, S, E)>,
 }
 
-impl<V: PdfVersion, S: Standard + AllowsEncoding<E>, E: Encoding> Default for OutputProfile<V, S, E> {
+impl<V: PdfVersion, S: StandardFor<V> + AllowsEncoding<E>, E: Encoding> Default for OutputProfile<V, S, E> {
     fn default() -> Self {
         OutputProfile { object_streams: false, xref_streams: false, compression: None, profile: std::marker::PhantomData }
     }
 }
 
-impl<V: PdfVersion, S: Standard + AllowsEncoding<E>, E: Encoding> OutputProfile<V, S, E> {
+impl<V: PdfVersion, S: StandardFor<V> + AllowsEncoding<E>, E: Encoding> OutputProfile<V, S, E> {
     pub fn new() -> Self {
         Self::default()
     }
@@ -614,7 +745,7 @@ impl<V: PdfVersion, S: Standard + AllowsEncoding<E>, E: Encoding> OutputProfile<
     }
 }
 
-impl<V: PdfVersion, S: Standard, E: Encoding> OutputProfile<V, S, E> {
+impl<V: PdfVersion, S: StandardFor<V>, E: Encoding> OutputProfile<V, S, E> {
     /// Compresses the streams with Flate at its default level (every version, standard and
     /// encoding allows it; in an ASCII-only file the compressed data is written in base 85). Data
     /// that is given already encoded (the data of a JPEG or a PNG file) is copied as it is.
@@ -668,12 +799,56 @@ impl<V: AtLeast15, S: AllowsObjectStreams, E: AllowsBinary> OutputProfile<V, S, 
     }
 }
 
+/// A standard as a type parameter of [`OutputProfile`] has to be one that the version of the
+/// profile can conform to: PDF/A-1 to -3 are based on PDF 1.4 or 1.7, PDF/A-4 on PDF 2.0.
+///
+/// ```compile_fail
+/// use lemon_pdf::conformance::{standard::Pdfa2b, OutputProfile, V20};
+/// // PDF/A-2 is not a profile of a PDF 2.0 file
+/// let _ = OutputProfile::<V20, Pdfa2b>::new();
+/// ```
+///
+/// ```compile_fail
+/// use lemon_pdf::conformance::{standard::Pdfa4f, OutputProfile, V17};
+/// // and PDF/A-4 is not one of a PDF 1.7 file
+/// let _ = OutputProfile::<V17, Pdfa4f>::new();
+/// ```
+///
+/// ```compile_fail
+/// use lemon_pdf::conformance::{standard::Pdfa3a, OutputProfile, V14};
+/// // PDF/A-3 is PDF 1.7, not 1.4
+/// let _ = OutputProfile::<V14, Pdfa3a>::new();
+/// ```
+pub trait StandardFor<V: PdfVersion>: Standard {}
+
+macro_rules! standard_versions {
+    ($($standard:ident: $($version:ident),+;)*) => {$(
+        $(impl StandardFor<$version> for standard::$standard {})*
+    )*};
+}
+
+standard_versions! {
+    Pdfa1a: V14, V15, V16, V17;
+    Pdfa1b: V14, V15, V16, V17;
+    Pdfa2a: V15, V16, V17;
+    Pdfa2b: V15, V16, V17;
+    Pdfa2u: V15, V16, V17;
+    Pdfa3a: V17;
+    Pdfa3b: V17;
+    Pdfa3u: V17;
+    Pdfa4: V20;
+    Pdfa4e: V20;
+    Pdfa4f: V20;
+}
+
+impl<V: AtLeast14> StandardFor<V> for NoStandard {}
+
 #[cfg(test)]
 mod tests {
     use super::standard::*;
     use super::*;
 
-    fn context<V: PdfVersion, S: Standard>() -> DocumentContext<'static> {
+    fn context<V: PdfVersion, S: StandardFor<V>>() -> DocumentContext<'static> {
         OutputProfile::<V, S>::new().build(Vec::new())
     }
 
@@ -781,21 +956,21 @@ mod tests {
     /// `recommended` enables object streams exactly where the method that enables them exists.
     #[test]
     fn the_recommended_profile_is_what_the_types_allow() {
-        fn recommended<V: PdfVersion, S: Standard + AllowsEncoding<E>, E: Encoding>() -> WriterConfig {
+        fn recommended<V: PdfVersion, S: StandardFor<V> + AllowsEncoding<E>, E: Encoding>() -> WriterConfig {
             let config = OutputProfile::<V, S, E>::recommended().config();
             assert!(config.compression().is_some());
             config
         }
-        fn supported<V: AtLeast15, S: AllowsObjectStreams + AllowsEncoding<E>, E: AllowsBinary>() {
+        fn supported<V: AtLeast15, S: AllowsObjectStreams + AllowsEncoding<E> + StandardFor<V>, E: AllowsBinary>() {
             let enabled = OutputProfile::<V, S, E>::new().enable_object_streams().enable_compression().config();
             assert_eq!(recommended::<V, S, E>(), enabled);
         }
-        fn unsupported<V: PdfVersion, S: Standard + AllowsEncoding<E>, E: Encoding>() {
+        fn unsupported<V: PdfVersion, S: StandardFor<V> + AllowsEncoding<E>, E: Encoding>() {
             assert!(!recommended::<V, S, E>().object_streams());
         }
         supported::<V15, NoStandard, Binary>();
         supported::<V17, Pdfa2b, Binary>();
-        supported::<V16, Pdfa3u, Binary>();
+        supported::<V17, Pdfa3u, Binary>();
         unsupported::<V14, NoStandard, Binary>();
         unsupported::<V17, Pdfa1b, Binary>();
         unsupported::<V17, Pdfa1a, Binary>();
@@ -812,7 +987,7 @@ mod tests {
 
     #[test]
     fn enabled_features_are_in_the_configuration() {
-        let config = OutputProfile::<V15, Pdfa3b>::new().enable_object_streams().enable_compression().config();
+        let config = OutputProfile::<V17, Pdfa3b>::new().enable_object_streams().enable_compression().config();
         assert!(config.object_streams() && config.xref_streams() && config.compression().is_some());
         assert_eq!(config.pdfa_level(), Some(PdfALevel::Pdfa3b));
         let config = OutputProfile::<V17, NoStandard, AsciiOnly>::new().enable_compression().config();
@@ -823,14 +998,14 @@ mod tests {
     /// Whatever a profile enables, its configuration passes the rules.
     #[test]
     fn the_configuration_of_a_profile_is_always_allowed() {
-        fn check<V: AtLeast15, S: AllowsObjectStreams>() {
+        fn check<V: AtLeast15, S: AllowsObjectStreams + StandardFor<V>>() {
             let config = OutputProfile::<V, S>::new().enable_object_streams().config();
             Feature::ObjectStreams.check(config.version(), config.pdfa_level().map(PdfALevel::part)).unwrap();
             assert!(config.object_streams());
         }
         check::<V15, NoStandard>();
         check::<V17, Pdfa2b>();
-        check::<V16, Pdfa3u>();
+        check::<V17, Pdfa3u>();
     }
 
     #[test]
