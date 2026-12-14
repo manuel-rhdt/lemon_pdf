@@ -25,6 +25,7 @@ pub mod content;
 mod crossref;
 pub mod dictionary;
 mod document;
+pub mod file_spec;
 pub mod font;
 pub mod form;
 pub mod pattern;

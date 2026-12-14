@@ -85,6 +85,25 @@ pub struct Recipe {
     pub tagged: bool,
     /// Claims PDF/UA-1 in the metadata (and then has everything that it wants).
     pub ua: bool,
+    /// The files that are associated with the document (`/AF`) and perhaps registered in the
+    /// embedded files name tree.
+    pub attachments: Vec<Attachment>,
+}
+
+/// A file that is associated with the document (and maybe registered as an attachment).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Attachment {
+    /// The name, ASCII (so that the fallback name is the name itself).
+    pub name: String,
+    /// The index of the relationship in the list of `AfRelationship`.
+    pub relationship: u8,
+    /// Whether the file is also in the `/Names /EmbeddedFiles` tree of the document.
+    pub register: bool,
+}
+
+fn attachment() -> impl Strategy<Value = Attachment> {
+    ("[a-z]{1,6}\\.[a-z]{1,4}".prop_map(String::from), 0u8..8, any::<bool>())
+        .prop_map(|(name, relationship, register)| Attachment { name, relationship, register })
 }
 
 // ---- strategies ----
@@ -159,8 +178,19 @@ pub fn recipe() -> impl Strategy<Value = Recipe> {
         prop::option::of(viewer()),
         any::<bool>(),
         any::<bool>(),
+        prop::collection::vec(attachment(), 0..3),
     )
-        .prop_map(|(pages, meta, outline, labels, viewer, display_title, tagged)| Recipe { pages, meta, outline, labels, viewer, display_title, tagged, ua: false })
+        .prop_map(|(pages, meta, outline, labels, viewer, display_title, tagged, attachments)| Recipe {
+            pages,
+            meta,
+            outline,
+            labels,
+            viewer,
+            display_title,
+            tagged,
+            ua: false,
+            attachments,
+        })
 }
 
 // ---- writing ----
@@ -495,7 +525,7 @@ impl Writer<'_> {
             let kids = self.elements.iter().map(|element| StructKid::Elem(*element)).collect();
             context.write_reserved_object(document, StructElem { k: kids, ..StructElem::new(StructType::Document, StructParent::Root(root)) })?;
             let parent_tree = std::mem::take(&mut self.parent_tree);
-            context.write_reserved_object(root, StructTreeRoot { k: vec![document], parent_tree, parent_tree_next_key: self.next_key, role_map: Default::default() })?;
+            context.write_reserved_object(root, StructTreeRoot::new(vec![document], parent_tree, self.next_key))?;
             context.set_struct_tree_root(root);
             context.set_marked(true);
             if recipe.meta.language.is_none() {
@@ -551,6 +581,49 @@ impl Writer<'_> {
         // after the viewer preferences, which replace the ones that were set before
         if recipe.display_title && meta.title.is_some() {
             context.set_display_doc_title(true);
+        }
+        // the files: each embedded, associated with the document and perhaps registered
+        let relationships = [
+            lemon_pdf::file_spec::AfRelationship::Source,
+            lemon_pdf::file_spec::AfRelationship::Data,
+            lemon_pdf::file_spec::AfRelationship::Alternative,
+            lemon_pdf::file_spec::AfRelationship::Supplement,
+            lemon_pdf::file_spec::AfRelationship::EncryptedPayload,
+            lemon_pdf::file_spec::AfRelationship::FormData,
+            lemon_pdf::file_spec::AfRelationship::Schema,
+            lemon_pdf::file_spec::AfRelationship::Unspecified,
+        ];
+        for file in &recipe.attachments {
+            if !self.wanted(context, Feature::EmbeddedFiles) {
+                break;
+            }
+            let mut relationship = relationships[usize::from(file.relationship) % relationships.len()];
+            if matches!(
+                relationship,
+                lemon_pdf::file_spec::AfRelationship::EncryptedPayload
+                    | lemon_pdf::file_spec::AfRelationship::FormData
+                    | lemon_pdf::file_spec::AfRelationship::Schema
+            ) && !self.wanted(context, Feature::AfRelationshipPdf2)
+            {
+                relationship = lemon_pdf::file_spec::AfRelationship::Data;
+            }
+            if !self.wanted(context, Feature::AssociatedFiles) {
+                break;
+            }
+            let options = lemon_pdf::file_spec::AssociatedFileOptions::new(
+                file.name.clone(),
+                "text/plain",
+                relationship,
+            )
+            .with_mod_date(lemon_pdf::object::ByteString(b"D:20240305143007Z".to_vec()));
+            let associated = context.write_associated_file(b"the content of the file\n", options)?;
+            context.add_associated_file(associated)?;
+            if file.register {
+                context.register_embedded_file(
+                    lemon_pdf::object::ByteString(file.name.as_bytes().to_vec()),
+                    associated.file_spec(),
+                )?;
+            }
         }
         Ok(())
     }

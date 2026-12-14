@@ -24,25 +24,34 @@ use syn::{
 /// - `#[omit_type(true)]`: don't write a `/Type` key.
 /// - `#[constant(Key = "Value")]`: write the fixed entry `/Key /Value` after `/Type`, for example
 ///   `#[constant(Subtype = "Link")]`. A number is written as a number: `#[constant(FunctionType
-///   = 2)]` gives `/FunctionType 2`. Can be repeated.
+///   = 2)]` gives `/FunctionType 2`, and a boolean as one: `#[constant(Locked = true)]` gives
+///   `/Locked true`. Can be repeated.
 ///
 /// Field attributes:
 /// - `#[rename("Key")]`: the dictionary key (default: the field name in PascalCase).
 /// - `#[skip_if("path")]` or `#[skip_if(path)]`: don't write the entry if `path(&field)` is true.
 ///   Fields of type `Option<T>` are skipped when they are `None` without this attribute.
 /// - `#[flatten]`: write the entries of the field (a `PdfDictionary`) into this dictionary.
+/// - `#[requires(Feature::Name)]` (can be repeated): the dictionary has the feature if the entry
+///   is written (an `Option` that is `Some`, or a field that is not skipped). The object is not
+///   written, and `write` is an error of the conformance rules of the document, if its version
+///   or standard does not allow the feature: `f = f.has(feature)` before the entry is written.
 ///
 /// Variant attributes:
 /// - `#[rename("Name")]`: the name that a unit variant is written as (default: the variant name,
 ///   as it is spelled).
+/// - `#[requires(Feature::Name)]` (can be repeated): as for fields: the value has the feature
+///   (the enum is written as this variant).
 ///
 /// Enum attributes:
 /// - `#[indirect_variants]`: implement `From<IndirectReference<Variant>>` for
 ///   `IndirectReference<Enum>`, so that a reference to a variant can be used where a reference
 ///   to the enum is expected.
+/// - `#[requires(Feature::Name)]` (can be repeated): the value has the feature, whatever the
+///   variant (a type that is only of a newer version).
 #[proc_macro_derive(
     PdfFormat,
-    attributes(rename, skip_if, omit_type, constant, flatten, indirect_variants, array)
+    attributes(rename, skip_if, omit_type, constant, flatten, indirect_variants, array, requires)
 )]
 pub fn pdf_format_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand(input, expand_pdf_format)
@@ -134,7 +143,7 @@ fn expand_pdf_format(ast: &DeriveInput) -> Result<TokenStream> {
 /// (`Stream<YourStruct>`). Takes the same attributes as `#[derive(PdfFormat)]`.
 #[proc_macro_derive(
     PdfDictionary,
-    attributes(rename, skip_if, omit_type, constant, flatten)
+    attributes(rename, skip_if, omit_type, constant, flatten, requires)
 )]
 pub fn pdf_dictionary_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand(input, |ast| match &ast.data {
@@ -261,16 +270,27 @@ fn impl_pdf_dictionary(ast: &DeriveInput, fields: &FieldsNamed) -> Result<TokenS
             .rename
             .clone()
             .unwrap_or_else(|| to_pascal_case(&ident.to_string()));
+        let requires = field_attr
+            .requires
+            .iter()
+            .map(|feature| quote! { f = f.has(#feature); });
         let entry = if field_attr.flatten {
-            quote! { f = lemon_pdf::object::PdfDictionary::write_entries(&self.#ident, f); }
+            quote! {
+                #(#requires)*
+                f = lemon_pdf::object::PdfDictionary::write_entries(&self.#ident, f);
+            }
         } else if is_option(&field.ty) {
             quote! {
                 if let Some(value) = &self.#ident {
+                    #(#requires)*
                     f = f.key_value(#key, value);
                 }
             }
         } else {
-            quote! { f = f.key_value(#key, &self.#ident); }
+            quote! {
+                #(#requires)*
+                f = f.key_value(#key, &self.#ident);
+            }
         };
         Ok(match field_attr.skip_if {
             Some(skip_if) => quote! {
@@ -292,11 +312,15 @@ fn impl_pdf_dictionary(ast: &DeriveInput, fields: &FieldsNamed) -> Result<TokenS
             .unwrap_or_else(|| to_pascal_case(&name.to_string()));
         quote! { f = f.key_value("Type", &lemon_pdf::object::Name::from_static(#type_name)); }
     };
+    let requires = attr.requires.iter().map(|feature| quote! { f = f.has(#feature); });
     let constants = attr.constants.iter().map(|(key, value)| match value {
         ConstantValue::Name(value) => {
             quote! { f = f.key_value(#key, &lemon_pdf::object::Name::from_static(#value)); }
         }
         ConstantValue::Integer(value) => {
+            quote! { f = f.key_value(#key, &#value); }
+        }
+        ConstantValue::Boolean(value) => {
             quote! { f = f.key_value(#key, &#value); }
         }
     });
@@ -313,6 +337,7 @@ fn impl_pdf_dictionary(ast: &DeriveInput, fields: &FieldsNamed) -> Result<TokenS
                 &self,
                 mut f: lemon_pdf::object::DictionaryFormatter<'a, 'b>,
             ) -> lemon_pdf::object::DictionaryFormatter<'a, 'b> {
+                #(#requires)*
                 #type_key
                 #(#constants)*
                 #(#entries)*
@@ -381,14 +406,29 @@ fn impl_enum_pdf_format(ast: &DeriveInput, data: &DataEnum) -> Result<TokenStrea
         let ident = &variant.ident;
         match &variant.fields {
             Fields::Unit => {
-                let variant_name = parse_attributes(&variant.attrs)?
-                    .rename
-                    .unwrap_or_else(|| ident.to_string());
-                arms.push(quote! { #name::#ident => lemon_pdf::object::write_name(f, #variant_name) });
+                let variant_attr = parse_attributes(&variant.attrs)?;
+                let variant_name = variant_attr.rename.unwrap_or_else(|| ident.to_string());
+                let requires: Vec<_> = variant_attr.requires.iter().map(|feature| quote! { f.require(#feature)?; }).collect();
+                arms.push(quote! {
+                    #name::#ident => {
+                        #(#requires)*
+                        lemon_pdf::object::write_name(f, #variant_name)
+                    }
+                });
             }
             Fields::Unnamed(FieldsUnnamed { unnamed, .. }) if unnamed.len() == 1 => {
                 with_field.push((ident, &unnamed.first().unwrap().ty));
-                arms.push(quote! { #name::#ident(value) => lemon_pdf::PdfFormat::write(value, f) });
+                let requires: Vec<_> = parse_attributes(&variant.attrs)?
+                    .requires
+                    .iter()
+                    .map(|feature| quote! { f.require(#feature)?; })
+                    .collect();
+                arms.push(quote! {
+                    #name::#ident(value) => {
+                        #(#requires)*
+                        lemon_pdf::PdfFormat::write(value, f)
+                    }
+                });
             }
             _ => {
                 return Err(Error::new(
@@ -408,7 +448,9 @@ fn impl_enum_pdf_format(ast: &DeriveInput, data: &DataEnum) -> Result<TokenStrea
             "#[indirect_variants] requires every variant to have one field",
         ));
     }
+    let ast_attr = parse_attributes(&ast.attrs)?;
     let conversions = reference_conversions(ast, &with_field)?;
+    let requires: Vec<_> = ast_attr.requires.iter().map(|feature| quote! { f.require(#feature)?; }).collect();
     let header = impl_header(
         ast,
         quote!(lemon_pdf::PdfFormat),
@@ -417,6 +459,7 @@ fn impl_enum_pdf_format(ast: &DeriveInput, data: &DataEnum) -> Result<TokenStrea
     Ok(quote! {
         #header {
             fn write(&self, f: &mut lemon_pdf::object::Formatter) -> std::io::Result<()> {
+                #(#requires)*
                 match self {
                     #(#arms),*
                 }
@@ -436,12 +479,14 @@ struct StructAttr {
     rename: Option<String>,
     skip_if: Option<Path>,
     constants: Vec<(String, ConstantValue)>,
+    requires: Vec<Path>,
 }
 
 /// The value of a `#[constant(...)]` entry.
 enum ConstantValue {
     Name(String),
     Integer(i64),
+    Boolean(bool),
 }
 
 /// Parses the attributes of this derive. A malformed attribute is an error at the attribute;
@@ -469,6 +514,8 @@ fn parse_attributes(attributes: &[Attribute]) -> Result<StructAttr> {
             }
             // `skip_if("Vec::is_empty")` or `skip_if(Vec::is_empty)`
             "skip_if" => result.skip_if = Some(attribute.parse_args::<PathOrString>()?.0),
+            // `requires(Feature::AssociatedFiles)` (the path is written out where it is used)
+            "requires" => result.requires.push(attribute.parse_args::<Path>()?),
             "constant" => {
                 let entries =
                     attribute.parse_args_with(Punctuated::<Constant, Token![,]>::parse_terminated)?;
@@ -506,10 +553,11 @@ impl Parse for Constant {
         let value = match input.parse::<Lit>()? {
             Lit::Str(value) => ConstantValue::Name(value.value()),
             Lit::Int(value) => ConstantValue::Integer(value.base10_parse()?),
+            Lit::Bool(value) => ConstantValue::Boolean(value.value),
             other => {
                 return Err(Error::new(
                     other.span(),
-                    "expected `#[constant(Key = \"Value\")]` or `#[constant(Key = 1)]`",
+                    "expected `#[constant(Key = \"Value\")]`, `#[constant(Key = 1)]` or `#[constant(Key = true)]`",
                 ))
             }
         };
@@ -549,8 +597,14 @@ mod tests {
         assert_eq!(attr.constants.len(), 2);
         assert!(matches!(attr.constants[1].1, ConstantValue::Integer(2)));
         assert!(attr.skip_if.is_some());
+        let with_bool = attributes("#[constant(Locked = true, Unsecure = false)]").unwrap();
+        assert!(matches!(with_bool.constants[0].1, ConstantValue::Boolean(true)));
+        assert!(matches!(with_bool.constants[1].1, ConstantValue::Boolean(false)));
         let quoted = attributes("#[skip_if(\"Vec::is_empty\")]").unwrap();
         assert!(quoted.skip_if.is_some());
+        let requires = attributes("#[requires(Feature::AssociatedFiles)] #[requires(Feature::StructureNamespaces)]").unwrap();
+        assert_eq!(requires.requires.len(), 2);
+        assert!(attributes(r#"#[requires("Feature")]"#).is_err());
     }
 
     #[test]

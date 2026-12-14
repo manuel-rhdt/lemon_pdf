@@ -27,7 +27,7 @@ pub fn render(setup: &Setup, recipe: &Recipe, disallowed: Disallowed, refused: &
 
 pub fn setup_strategy(standards: &'static [Std]) -> impl Strategy<Value = Setup> {
     (
-        prop::sample::select(vec![Version::V14, Version::V15, Version::V16, Version::V17]),
+        prop::sample::select(vec![Version::V14, Version::V15, Version::V16, Version::V17, Version::V20]),
         prop::sample::select(standards.to_vec()),
         any::<bool>(),
         any::<bool>(),
@@ -35,4 +35,5 @@ pub fn setup_strategy(standards: &'static [Std]) -> impl Strategy<Value = Setup>
         any::<bool>(),
     )
         .prop_map(|(version, standard, ascii_only, compress, xref_streams, object_streams)| Setup { version, standard, ascii_only, compress, xref_streams, object_streams })
+        .prop_filter("a combination that no profile has", setup::valid)
 }

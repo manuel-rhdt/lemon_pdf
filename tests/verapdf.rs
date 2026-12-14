@@ -122,6 +122,21 @@ fn pdfa_3u_documents_conform() {
     check_flavour(Std::A3u);
 }
 
+#[test]
+fn pdfa_4_documents_conform() {
+    check_flavour(Std::A4);
+}
+
+#[test]
+fn pdfa_4e_documents_conform() {
+    check_flavour(Std::A4e);
+}
+
+#[test]
+fn pdfa_4f_documents_conform() {
+    check_flavour(Std::A4f);
+}
+
 /// The documents that claim PDF/UA-1 (with a title, a language, a structure tree) conform to it,
 /// whatever the PDF/A level that they are written for.
 #[test]
@@ -131,7 +146,9 @@ fn pdfua_1_documents_conform() {
         return;
     };
     let standards: &'static [Std] = Box::leak(Box::new(Std::ALL));
-    let strategy = (setup_strategy(standards), common::recipe::recipe()).prop_map(|(setup, mut recipe)| {
+    let strategy = (setup_strategy(standards), common::recipe::recipe())
+        .prop_filter("PDF/UA-1 is a PDF 1.n standard", |(setup, _)| setup.version != common::setup::Version::V20)
+        .prop_map(|(setup, mut recipe)| {
         recipe.ua = true;
         recipe.tagged = true;
         recipe.display_title = true;
@@ -155,4 +172,232 @@ fn pdfua_1_documents_conform() {
         let (setup, recipe) = &recipes[index];
         panic!("a document does not conform to PDF/UA-1\nrules: {:?}\nsetup: {setup:?}\nrecipe: {recipe:#?}\nfile: {}", verdict.failures, verdict.path.display());
     }
+}
+
+/// A PDF/A-4f document with a native MathML namespace subtree, PDF 2.0 roles, a namespace-
+/// owned attribute and associated files (the MathML of the formula on its `Formula` element,
+/// the source on the document), validated by veraPDF.
+#[test]
+fn a_native_mathml_pdfa4f_document_conforms() {
+    use lemon_pdf::conformance::standard::Pdfa4f;
+    use lemon_pdf::conformance::{OutputProfile, V20};
+    use lemon_pdf::file_spec::{AfRelationship, AssociatedFileOptions};
+    use lemon_pdf::object::{ByteString, Name, TextString};
+    use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
+    use lemon_pdf::structure_tree::{
+        AttributeObject, AttributeValue, Namespace, NamespaceRoleTarget, NumberTree, ParentTreeEntry, StructElem,
+        StructKid, StructParent, StructTreeRoot, StructType,
+    };
+    use lemon_pdf::xmp::XmpMetadata;
+    use lemon_pdf::Page;
+
+    let Some(lib) = verapdf::lib() else {
+        eprintln!("skipped: VERAPDF_LIB is not set (see tools/fetch_verapdf.sh)");
+        return;
+    };
+    let mut bytes = Vec::new();
+    {
+        let mut context = OutputProfile::<V20, Pdfa4f>::new().enable_object_streams().enable_compression().build(&mut bytes);
+        context
+            .set_xmp(&XmpMetadata {
+                title: Some("A formula".to_owned()),
+                language: Some("en".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        context.set_lang("en");
+        context
+            .add_output_intent(OutputIntentDesc {
+                subtype: OutputIntentSubtype::PdfA,
+                output_condition_identifier: "sRGB IEC61966-2.1".to_owned(),
+                info: None,
+                profile: lemon_pdf::icc::srgb_profile(),
+                components: 3,
+            })
+            .unwrap();
+
+        let pdf20 = context.write_namespace(Namespace::pdf20()).unwrap();
+        let mathml = context.write_namespace(Namespace::mathml()).unwrap();
+        let custom = context
+            .write_namespace(
+                Namespace::new("urn:example:journal")
+                    .with_role_map("emph", NamespaceRoleTarget::Qualified(StructType::Em, pdf20)),
+            )
+            .unwrap();
+        let source = context
+            .write_associated_file(
+                b"<math><mi>x</mi></math>",
+                AssociatedFileOptions::new("formula.mml", "application/mathml+xml", AfRelationship::Supplement)
+                    .with_mod_date(ByteString(b"D:20240305143007Z".to_vec())),
+            )
+            .unwrap();
+        let note = context
+            .write_associated_file(
+                b"the source of the document",
+                AssociatedFileOptions::new("source.txt", "text/plain", AfRelationship::Source),
+            )
+            .unwrap();
+        context
+            .register_embedded_file(ByteString(b"source.txt".to_vec()), note.file_spec())
+            .unwrap();
+        context.add_associated_file(note).unwrap();
+
+        let root_ref = context.create_reference::<StructTreeRoot>();
+        let doc_ref = context.create_reference::<StructElem>();
+        let formula_ref = context.create_reference::<StructElem>();
+        let math_ref = context.create_reference::<StructElem>();
+        let mi_ref = context.create_reference::<StructElem>();
+        let note_ref = context.create_reference::<StructElem>();
+        let emph_ref = context.create_reference::<StructElem>();
+
+        let page_ref = context.create_reference::<lemon_pdf::Page>();
+        let mut page = Page::new();
+        page.struct_parents = Some(0);
+        page.add_content(&mut context, |page| {
+            page.content.begin_structure_content(&Name::from("Span"), 0)?;
+            page.content.set_fill_color(lemon_pdf::content::ColorOperand::Gray(0.9))?;
+            page.content.rect(lemon_pdf::Pt(10.0), lemon_pdf::Pt(10.0), lemon_pdf::Pt(20.0), lemon_pdf::Pt(20.0))?;
+            page.content.fill_path()?;
+            page.content.end_marked_content()?;
+            Ok(())
+        })
+        .unwrap();
+        context.add_reserved_page(page_ref, page).unwrap();
+
+        let mut formula = StructElem::new(StructType::Formula, StructParent::Elem(doc_ref)).in_namespace(pdf20);
+        formula.pg = Some(page_ref);
+        formula.k.push(StructKid::Elem(math_ref));
+        formula.af.push(source);
+        formula.alt = Some(TextString("x".to_owned()));
+        // a PDF 2.0 role of the PDF 2.0 namespace
+        context.write_reserved_object(formula_ref, formula).unwrap();
+
+        let mut math = StructElem::new(StructType::Other(Name::from("math")), StructParent::Elem(formula_ref)).in_namespace(mathml);
+        math.k.push(StructKid::Elem(mi_ref));
+        context.write_reserved_object(math_ref, math).unwrap();
+
+        let mut mi = StructElem::new(StructType::Other(Name::from("mi")), StructParent::Elem(math_ref)).in_namespace(mathml);
+        mi.pg = Some(page_ref);
+        mi.k.push(StructKid::Mcid(0));
+        let mut attributes = AttributeObject::namespaced(mathml);
+        attributes.attributes.insert("mathvariant".to_owned(), AttributeValue::Text(TextString("italic".to_owned())));
+        mi.a.push(attributes);
+        context.write_reserved_object(mi_ref, mi).unwrap();
+
+        let mut note_elem = StructElem::new(StructType::FENote, StructParent::Elem(doc_ref)).in_namespace(pdf20);
+        note_elem.pg = Some(page_ref);
+        note_elem.k.push(StructKid::Elem(emph_ref));
+        context.write_reserved_object(note_ref, note_elem).unwrap();
+        // a custom namespace that maps its role to `Em` of the PDF 2.0 namespace
+        let emph = StructElem::new(StructType::Other(Name::from("emph")), StructParent::Elem(note_ref)).in_namespace(custom);
+        context.write_reserved_object(emph_ref, emph).unwrap();
+
+        let mut doc = StructElem::new(StructType::Document, StructParent::Root(root_ref));
+        doc.k.push(StructKid::Elem(formula_ref));
+        doc.k.push(StructKid::Elem(note_ref));
+        context.write_reserved_object(doc_ref, doc).unwrap();
+
+        let mut parent_tree = NumberTree::default();
+        parent_tree.nums.insert(0, ParentTreeEntry::Page(vec![Some(mi_ref)]));
+        let mut root = StructTreeRoot::new(vec![doc_ref], parent_tree, 1);
+        root.namespaces = vec![pdf20, mathml, custom];
+        context.write_reserved_object(root_ref, root).unwrap();
+        context.set_struct_tree_root(root_ref);
+        context.set_marked(true);
+        context.finish().unwrap();
+    }
+    let path = dir().join("mathml_4f.pdf");
+    std::fs::write(&path, &bytes).unwrap();
+    let verdicts = verapdf::validate(&lib, "4f", std::slice::from_ref(&path));
+    assert!(verdicts[0].passed, "PDF/A-4f: {:?}\nfile: {}", verdicts[0].failures, path.display());
+}
+
+/// A PDF/A-3a document with associated files on the catalog and a structure element (what
+/// PDF/A-3 allows instead of the namespaces of PDF 2.0), validated by veraPDF.
+#[test]
+fn a_pdfa3a_document_with_associated_files_conforms() {
+    use lemon_pdf::conformance::standard::Pdfa3a;
+    use lemon_pdf::conformance::{OutputProfile, V17};
+    use lemon_pdf::file_spec::{AfRelationship, AssociatedFileOptions};
+    use lemon_pdf::object::{ByteString, Name, TextString};
+    use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
+    use lemon_pdf::structure_tree::{NumberTree, ParentTreeEntry, StructElem, StructKid, StructParent, StructTreeRoot, StructType};
+    use lemon_pdf::xmp::XmpMetadata;
+    use lemon_pdf::Page;
+
+    let Some(lib) = verapdf::lib() else {
+        eprintln!("skipped: VERAPDF_LIB is not set (see tools/fetch_verapdf.sh)");
+        return;
+    };
+    let mut bytes = Vec::new();
+    {
+        let mut context = OutputProfile::<V17, Pdfa3a>::new().enable_object_streams().enable_compression().build(&mut bytes);
+        context
+            .set_xmp(&XmpMetadata { title: Some("A chart".to_owned()), language: Some("en".to_owned()), ..Default::default() })
+            .unwrap();
+        context.set_lang("en");
+        context
+            .add_output_intent(OutputIntentDesc {
+                subtype: OutputIntentSubtype::PdfA,
+                output_condition_identifier: "sRGB IEC61966-2.1".to_owned(),
+                info: None,
+                profile: lemon_pdf::icc::srgb_profile(),
+                components: 3,
+            })
+            .unwrap();
+        // the fallback name is given (ASCII), the Unicode name too; the date is the caller's
+        let data = context
+            .write_associated_file(
+                b"x,y\n1,2\n",
+                AssociatedFileOptions::new("messwerte.csv", "text/csv", AfRelationship::Data)
+                    .with_fallback_filename(ByteString(b"messwerte.csv".to_vec()))
+                    .with_mod_date(ByteString(b"D:20240305143007Z".to_vec())),
+            )
+            .unwrap();
+        context.register_embedded_file(ByteString(b"messwerte.csv".to_vec()), data.file_spec()).unwrap();
+        let source = context
+            .write_associated_file(
+                b"the source",
+                AssociatedFileOptions::new("source.txt", "text/plain", AfRelationship::Source),
+            )
+            .unwrap();
+        context.add_associated_file(source).unwrap();
+
+        let root_ref = context.create_reference::<StructTreeRoot>();
+        let doc_ref = context.create_reference::<StructElem>();
+        let figure_ref = context.create_reference::<StructElem>();
+        let page_ref = context.create_reference::<lemon_pdf::Page>();
+        let mut page = Page::new();
+        page.struct_parents = Some(0);
+        page.add_content(&mut context, |page| {
+            page.content.begin_structure_content(&Name::from("Figure"), 0)?;
+            page.content.set_fill_color(lemon_pdf::content::ColorOperand::Gray(0.9))?;
+            page.content.rect(lemon_pdf::Pt(10.0), lemon_pdf::Pt(10.0), lemon_pdf::Pt(20.0), lemon_pdf::Pt(20.0))?;
+            page.content.fill_path()?;
+            page.content.end_marked_content()?;
+            Ok(())
+        })
+        .unwrap();
+        context.add_reserved_page(page_ref, page).unwrap();
+        let mut figure = StructElem::new(StructType::Figure, StructParent::Elem(doc_ref));
+        figure.pg = Some(page_ref);
+        figure.k.push(StructKid::Mcid(0));
+        figure.alt = Some(TextString("A chart".to_owned()));
+        figure.af.push(data);
+        context.write_reserved_object(figure_ref, figure).unwrap();
+        let mut doc = StructElem::new(StructType::Document, StructParent::Root(root_ref));
+        doc.k.push(StructKid::Elem(figure_ref));
+        context.write_reserved_object(doc_ref, doc).unwrap();
+        let mut parent_tree = NumberTree::default();
+        parent_tree.nums.insert(0, ParentTreeEntry::Page(vec![Some(figure_ref)]));
+        let root = StructTreeRoot::new(vec![doc_ref], parent_tree, 1);
+        context.write_reserved_object(root_ref, root).unwrap();
+        context.set_struct_tree_root(root_ref);
+        context.set_marked(true);
+        context.finish().unwrap();
+    }
+    let path = dir().join("af_3a.pdf");
+    std::fs::write(&path, &bytes).unwrap();
+    let verdicts = verapdf::validate(&lib, "3a", std::slice::from_ref(&path));
+    assert!(verdicts[0].passed, "PDF/A-3a: {:?}\nfile: {}", verdicts[0].failures, path.display());
 }

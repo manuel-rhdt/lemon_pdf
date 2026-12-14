@@ -75,7 +75,9 @@ use crate as lemon_pdf;
 use lemon_pdf_derive::PdfFormat;
 
 use crate::array::Array;
+use crate::conformance::{Feature, PdfAPart, Resolved};
 use crate::dictionary::Dictionary;
+use crate::document::Version;
 
 #[allow(missing_debug_implementations)]
 pub struct Formatter<'a> {
@@ -83,17 +85,66 @@ pub struct Formatter<'a> {
     /// Whether the file may only have ASCII bytes: every stream is encoded as ASCII, which the
     /// objects that depend on the filters of their stream (`DecodeParms`) have to know.
     pub(crate) ascii: bool,
+    /// What the file that is written allows: the version, the standard, and the features that
+    /// objects are checked for.
+    pub(crate) profile: SerializationProfile,
+}
+
+/// What the object that is written may have: the version of the file, the standard that it is
+/// written for and the profile features that `DocumentContext::require` checks. A `Formatter`
+/// of the writer of a document has one, so that an object with a feature that the file does not
+/// allow is an error wherever it is written, in an object stream or not; the formatters of
+/// tests (those with `Formatter::new`) allow everything.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) struct SerializationProfile {
+    pub version: Version,
+    pub pdfa: Option<PdfAPart>,
+    pub resolved: Resolved,
+    /// Whether the format is checked at all (not for `Formatter::new`, whose formatter writes
+    /// any object, as the tests and the content streams need).
+    pub checked: bool,
+}
+
+impl SerializationProfile {
+    pub(crate) const UNCHECKED: Self = SerializationProfile {
+        version: Version::Pdf2_0,
+        pdfa: None,
+        resolved: Resolved::UNCHECKED,
+        checked: false,
+    };
+
+    pub(crate) fn check(self, feature: Feature) -> Result<()> {
+        if !self.checked {
+            return Ok(());
+        }
+        Ok(feature.check(self.version, self.pdfa)?)
+    }
 }
 
 impl<'a> Formatter<'a> {
     pub(crate) fn new(writer: &'a mut dyn Write) -> Self {
-        Formatter { writer, ascii: false }
+        Formatter { writer, ascii: false, profile: SerializationProfile::UNCHECKED }
     }
 
-    /// A formatter for a file that may only have ASCII bytes if `ascii`.
+    /// A formatter of the writer of a document: the file may only have ASCII bytes if `profile`
+    /// says so, and every object that is written is checked against its version and standard.
+    pub(crate) fn with_serialization(mut self, profile: SerializationProfile) -> Self {
+        self.ascii = profile.resolved.ascii_only;
+        self.profile = profile;
+        self
+    }
+
+    /// A formatter for a file that may only have ASCII bytes if `ascii`, without checks.
+    #[cfg(test)]
     pub(crate) fn with_ascii(mut self, ascii: bool) -> Self {
         self.ascii = ascii;
         self
+    }
+
+    /// Fails if the file that is written does not allow `feature`; the `#[requires]` of a type
+    /// (`PdfFormat::write`) and the entries of `DictionaryFormatter::has` use it.
+    pub(crate) fn require(&mut self, feature: Feature) -> Result<()> {
+        self.profile.check(feature)
     }
 
     pub fn format_dictionary<'b>(&'b mut self) -> DictionaryFormatter<'a, 'b>
@@ -144,6 +195,18 @@ impl<'a, 'b> DictionaryFormatter<'a, 'b> {
             writeln!(formatter)?;
             Ok(())
         });
+        self
+    }
+
+    /// Notes that the dictionary has `feature`, which the document that the formatter writes
+    /// has to allow: [`finish`](Self::finish) is an error if its version or standard does not.
+    /// Every entry of a dictionary that has a feature of a version notes it here, so that the
+    /// check does not depend on where the object is written: `write_object`,
+    /// `write_reserved_object` and the dictionary of a stream all check, also in an object
+    /// stream, where the error is the error of `write_object` and not of the file.
+    pub fn has(mut self, feature: Feature) -> Self {
+        let formatter = &mut self.formatter;
+        self.result = self.result.and(formatter.require(feature));
         self
     }
 

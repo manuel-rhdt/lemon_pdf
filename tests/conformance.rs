@@ -1,5 +1,5 @@
 use lemon_pdf::conformance::standard::{Pdfa1b, Pdfa2b, Pdfa3b};
-use lemon_pdf::conformance::{AsciiOnly, ConformanceError, Feature, NoStandard, OutputProfile, PdfAPart, V14, V17};
+use lemon_pdf::conformance::{AsciiOnly, ConformanceError, Feature, NoStandard, OutputProfile, PdfAPart, V14, V17, V20};
 use lemon_pdf::font::builtin::BuiltInFont;
 use lemon_pdf::graphics_state::{BlendMode, ExtGState};
 use lemon_pdf::pagetree::Page;
@@ -15,6 +15,9 @@ fn document(part: Option<PdfAPart>) -> DocumentContext<'static> {
         Some(PdfAPart::Part1) => OutputProfile::<V17, Pdfa1b>::new().build(Vec::new()),
         Some(PdfAPart::Part2) => OutputProfile::<V17, Pdfa2b>::new().build(Vec::new()),
         Some(PdfAPart::Part3) => OutputProfile::<V17, Pdfa3b>::new().build(Vec::new()),
+        Some(PdfAPart::Part4) => OutputProfile::<V20, lemon_pdf::conformance::standard::Pdfa4>::new().build(Vec::new()),
+        Some(PdfAPart::Part4e) => OutputProfile::<V20, lemon_pdf::conformance::standard::Pdfa4e>::new().build(Vec::new()),
+        Some(PdfAPart::Part4f) => OutputProfile::<V20, lemon_pdf::conformance::standard::Pdfa4f>::new().build(Vec::new()),
     }
 }
 
