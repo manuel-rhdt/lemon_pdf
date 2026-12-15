@@ -83,8 +83,6 @@ pub struct Recipe {
     pub display_title: bool,
     /// Tagged, with a structure tree (the levels A need it anyway).
     pub tagged: bool,
-    /// Claims PDF/UA-1 in the metadata (and then has everything that it wants).
-    pub ua: bool,
     /// The files that are associated with the document (`/AF`) and perhaps registered in the
     /// embedded files name tree.
     pub attachments: Vec<Attachment>,
@@ -188,7 +186,6 @@ pub fn recipe() -> impl Strategy<Value = Recipe> {
             viewer,
             display_title,
             tagged,
-            ua: false,
             attachments,
         })
 }
@@ -218,6 +215,12 @@ enum Mark {
 struct Writer<'a> {
     disallowed: Disallowed,
     pdfa: bool,
+    /// Whether the document claims a standard of PDF 2.0 that wants the structure of the PDF 2.0
+    /// namespace: PDF/UA-2 or WTPDF (the Document element in that namespace, and no element in a
+    /// place where ISO/TS 32005 does not allow it).
+    structure2: bool,
+    /// Whether the document claims PDF/UA or WTPDF.
+    accessible: bool,
     /// Whether the document has a structure tree: every piece of content is marked.
     tagged: bool,
     font: Option<IndirectReference<Font>>,
@@ -255,6 +258,8 @@ pub fn apply(context: &mut DocumentContext<'_>, recipe: &Recipe, tagged: bool, d
     let mut writer = Writer {
         disallowed,
         pdfa: context.pdfa().is_some(),
+        structure2: context.wtpdf().is_some() || context.pdfua() == Some(lemon_pdf::conformance::PdfUa::Part2),
+        accessible: context.pdfua().is_some() || context.wtpdf().is_some(),
         tagged,
         font: None,
         marks: vec![],
@@ -350,7 +355,16 @@ impl Writer<'_> {
         let mark = match op {
             Op::Shape { .. } | Op::Translucent { .. } => Mark::Artifact,
             Op::Image { .. } => Mark::Structure(StructType::Figure, Some("An image")),
-            Op::Text { kind, .. } => Mark::Structure([StructType::P, StructType::H1, StructType::Span][usize::from(*kind) % 3].clone(), None),
+            Op::Text { kind, .. } => {
+                let kind = match usize::from(*kind) % 3 {
+                    0 => StructType::P,
+                    1 => StructType::H1,
+                    // a Span may not be a child of the Document element (ISO/TS 32005)
+                    _ if self.structure2 => StructType::P,
+                    _ => StructType::Span,
+                };
+                Mark::Structure(kind, None)
+            }
             Op::Link { .. } => return self.op_content(page, op, references, annotations),
         };
         if !self.tagged {
@@ -523,9 +537,18 @@ impl Writer<'_> {
     fn document(&mut self, context: &mut DocumentContext<'_>, recipe: &Recipe, references: &[IndirectReference<Page>], root: Option<IndirectReference<StructTreeRoot>>) -> io::Result<()> {
         if let (Some(root), Some(document)) = (root, self.document_element) {
             let kids = self.elements.iter().map(|element| StructKid::Elem(*element)).collect();
-            context.write_reserved_object(document, StructElem { k: kids, ..StructElem::new(StructType::Document, StructParent::Root(root)) })?;
+            let mut element = StructElem { k: kids, ..StructElem::new(StructType::Document, StructParent::Root(root)) };
+            let mut namespaces = vec![];
+            if self.structure2 {
+                let namespace = context.write_namespace(lemon_pdf::structure_tree::Namespace::pdf20())?;
+                element = element.in_namespace(namespace);
+                namespaces.push(namespace);
+            }
+            context.write_reserved_object(document, element)?;
             let parent_tree = std::mem::take(&mut self.parent_tree);
-            context.write_reserved_object(root, StructTreeRoot::new(vec![document], parent_tree, self.next_key))?;
+            let mut tree = StructTreeRoot::new(vec![document], parent_tree, self.next_key);
+            tree.namespaces = namespaces;
+            context.write_reserved_object(root, tree)?;
             context.set_struct_tree_root(root);
             context.set_marked(true);
             if recipe.meta.language.is_none() {
@@ -544,7 +567,6 @@ impl Writer<'_> {
             producer: meta.producer.clone(),
             create_date: date.clone(),
             modify_date: date,
-            pdfua_part: recipe.ua.then_some(1),
         })?;
         if let Some(language) = &meta.language {
             context.set_lang(language);
@@ -610,12 +632,16 @@ impl Writer<'_> {
             if !self.wanted(context, Feature::AssociatedFiles) {
                 break;
             }
-            let options = lemon_pdf::file_spec::AssociatedFileOptions::new(
+            let mut options = lemon_pdf::file_spec::AssociatedFileOptions::new(
                 file.name.clone(),
                 "text/plain",
                 relationship,
             )
             .with_mod_date(lemon_pdf::object::ByteString(b"D:20240305143007Z".to_vec()));
+            if self.accessible {
+                // PDF/UA-2 and WTPDF want a description of every file in the embedded files tree
+                options = options.with_description(format!("The file {}", file.name));
+            }
             let associated = context.write_associated_file(b"the content of the file\n", options)?;
             context.add_associated_file(associated)?;
             if file.register {

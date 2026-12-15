@@ -75,7 +75,7 @@ use crate as lemon_pdf;
 use lemon_pdf_derive::PdfFormat;
 
 use crate::array::Array;
-use crate::conformance::{Feature, PdfAPart, Resolved};
+use crate::conformance::{Feature, Resolved, Standards};
 use crate::dictionary::Dictionary;
 use crate::document::Version;
 
@@ -98,7 +98,7 @@ pub struct Formatter<'a> {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) struct SerializationProfile {
     pub version: Version,
-    pub pdfa: Option<PdfAPart>,
+    pub standards: Standards,
     pub resolved: Resolved,
     /// Whether the format is checked at all (not for `Formatter::new`, whose formatter writes
     /// any object, as the tests and the content streams need).
@@ -108,7 +108,7 @@ pub(crate) struct SerializationProfile {
 impl SerializationProfile {
     pub(crate) const UNCHECKED: Self = SerializationProfile {
         version: Version::Pdf2_0,
-        pdfa: None,
+        standards: Standards { pdfa: None, pdfua: None, wtpdf: None },
         resolved: Resolved::UNCHECKED,
         checked: false,
     };
@@ -117,7 +117,7 @@ impl SerializationProfile {
         if !self.checked {
             return Ok(());
         }
-        Ok(feature.check(self.version, self.pdfa)?)
+        Ok(feature.check(self.version, self.standards)?)
     }
 }
 

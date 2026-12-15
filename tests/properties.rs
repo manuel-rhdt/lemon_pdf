@@ -15,7 +15,7 @@ fn conformance_error(error: &std::io::Error) -> Option<ConformanceError> {
 
 fn feature_of(error: &ConformanceError) -> Feature {
     match error {
-        ConformanceError::Version { feature, .. } | ConformanceError::PdfA { feature, .. } => *feature,
+        ConformanceError::Version { feature, .. } | ConformanceError::Standard { feature, .. } => *feature,
     }
 }
 

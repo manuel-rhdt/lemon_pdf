@@ -51,10 +51,26 @@ See `examples/` for text, graphics, shadings, soft masks, associated files
 ## Output profiles
 
 How a file is written is chosen with an `OutputProfile<Version, Standard, Encoding>`, whose
-types are the version of PDF (`V14`..`V17`, `V20` for PDF 2.0), the level of PDF/A
-(`standard::Pdfa2b`, ..., `standard::Pdfa4`, `Pdfa4e`, `Pdfa4f`) and the encoding (`Binary` or `AsciiOnly`, which has no PDF/A level: every stream in base 85, no binary marker, no object or
-cross-reference streams). A level and a version have to fit: PDF/A-1 to -3 are PDF 1.n files
-and PDF/A-4 is PDF 2.0, and the combination that does not fit does not compile. A new profile has no optional feature on, and `recommended()` has the
+types are the version of PDF (`V14`..`V17`, `V20` for PDF 2.0), the standard
+(`standard::Pdfa2b`, ..., `standard::Pdfa4`, `Pdfa4e`, `Pdfa4f`, `standard::Pdfua1`,
+`standard::Pdfua2`, `standard::WtpdfAccessibility`, `standard::WtpdfReuse`) and the encoding
+(`Binary` or `AsciiOnly`: every stream in base 85, no binary marker, no object or
+cross-reference streams; PDF/A has no file of only ASCII bytes). A standard and a version have
+to fit: PDF/A-1 to -3 and PDF/UA-1 are PDF 1.n files, PDF/A-4, PDF/UA-2 and WTPDF 1.0 are PDF
+2.0, and the combination that does not fit does not compile.
+
+The standards are what the XMP metadata of the file identifies (when `set_xmp` writes it):
+`pdfaid:part` and `pdfaid:conformance` for PDF/A, `pdfuaid:part` and `pdfuaid:rev` (2024 for
+part 2) for PDF/UA, and a PDF Declaration (`pdfd:conformsTo`) for WTPDF. A file can conform to
+several standards at once, like PDF/A-4f with PDF/UA-2; the standard types do not compose, so a
+program that wants a combination implements `Standard` for a type of its own and sets its
+constants.
+
+Choosing a profile is not a claim that the document conforms to the standard: the writer
+refuses what the standard forbids (fonts that are not embedded, say), but the reading order,
+the roles of the structure tree and the alternate texts of the content are the author's.
+`tests/verapdf.rs` validates the documents that the writer makes with veraPDF for PDF/A, PDF/UA
+and WTPDF. A new profile has no optional feature on, and `recommended()` has the
 ones that its types allow (compressed streams, object streams). Features are switched on
 with methods (`enable_compression`, `enable_compression_with(FlateLevel)`,
 `enable_xref_streams`, `enable_object_streams`) that only exist for the profiles that support
@@ -121,7 +137,8 @@ What the writer does check is tested with random documents (`tests/properties.rs
 [proptest](https://docs.rs/proptest)): what a profile forbids is refused and nothing else, what
 is written loads again with the structure that the profile enables, and the structure tree
 agrees with the marked content of the pages. `tests/verapdf.rs` writes random documents for every
-level of PDF/A (`1a` to `3u` and `4`, `4e`, `4f`) and for PDF/UA-1, and validates them with veraPDF; it is skipped unless `VERAPDF_LIB` is
+level of PDF/A (`1a` to `3u` and `4`, `4e`, `4f`), for PDF/UA-1 and -2, for the levels of WTPDF 1.0
+for PDF/A-4f with PDF/UA-2 or WTPDF and for PDF/A-3b with PDF/UA-1, and validates them with veraPDF; it is skipped unless `VERAPDF_LIB` is
 the directory with the jars, which `tools/fetch_verapdf.sh DIR` downloads to `DIR/lib`. The documents have
 paths, images, transparency (where allowed), links, text in a font that the tests make
 (`tests/common/font.rs`: a TrueType font with boxes for glyphs, embedded as a CIDFont with a `ToUnicode` map), outlines, page labels, viewer

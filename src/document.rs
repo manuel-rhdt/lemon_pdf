@@ -282,10 +282,9 @@ pub struct DocumentContext<'a> {
     pub(crate) header_written: bool,
     /// What the options and the document (version, PDF/A part) come to.
     pub(crate) resolved: crate::conformance::Resolved,
-    /// The part of PDF/A that the document is written for (see `DocumentContext::new`).
-    pub(crate) pdfa: Option<crate::conformance::PdfAPart>,
-    /// The level of PDF/A that the document was created with.
-    pub(crate) pdfa_level: Option<crate::conformance::PdfALevel>,
+    /// The standards that the document claims (see `DocumentContext::new`): the level of PDF/A,
+    /// the part of PDF/UA and the conformance level of WTPDF.
+    pub(crate) standards: crate::conformance::Standards,
     /// Objects (number, serialized bytes) waiting to be written into an object stream.
     pending_objects: Vec<(u32, Vec<u8>)>,
     pending_bytes: usize,
@@ -321,8 +320,7 @@ impl<'a> DocumentContext<'a> {
             header_written: false,
             // what `OutputProfile` makes of the version, unless `new` says otherwise
             resolved: crate::conformance::Resolved { ascii_only: false, object_streams: false, xref_streams: false, compression: None },
-            pdfa: None,
-            pdfa_level: None,
+            standards: crate::conformance::Standards { pdfa: None, pdfua: None, wtpdf: None },
             pending_objects: Vec::new(),
             pending_bytes: 0,
         };
@@ -521,11 +519,11 @@ impl<'a> DocumentContext<'a> {
         Ok(())
     }
 
-    /// Sets the metadata of the document from `metadata` (see `set_metadata`). If the document is
-    /// written for a level of PDF/A (`DocumentContext::new`), the packet identifies the file as that
-    /// level.
+    /// Sets the metadata of the document from `metadata` (see `set_metadata`). The packet
+    /// identifies the file as the standards that the document is written for
+    /// (`DocumentContext::new`): PDF/A, PDF/UA and WTPDF, with the level or part of each.
     pub fn set_xmp(&mut self, metadata: &crate::xmp::XmpMetadata) -> Result<(), Error> {
-        self.set_metadata(&metadata.to_xml(self.pdfa_level))
+        self.set_metadata(&metadata.to_xml(self.standards))
     }
 
     /// Sets the document outline (bookmarks): the tree of `items` becomes the `/Outlines` entry of
@@ -867,7 +865,7 @@ impl<'a> DocumentContext<'a> {
         }
         // PDF/A-4f wants the `EmbeddedFiles` name tree in the name dictionary, empty or not
         // (ISO 19005-4, 6.9): the writer of a file of that level adds it.
-        if self.pdfa == Some(crate::conformance::PdfAPart::Part4f) {
+        if self.standards.pdfa == Some(crate::conformance::PdfALevel::Pdfa4f) {
             catalog
                 .names
                 .get_or_insert_with(Names::default)
@@ -925,7 +923,7 @@ impl<'a> DocumentContext<'a> {
     pub(crate) fn serialization_profile(&self) -> SerializationProfile {
         SerializationProfile {
             version: self.version,
-            pdfa: self.pdfa,
+            standards: self.standards,
             resolved: self.resolved,
             checked: true,
         }
