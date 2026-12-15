@@ -544,8 +544,9 @@ fn the_new_features_need_their_version_and_standard() {
     // embedded files are ordinary files, not a PDF 2.0 feature
     assert!(v17.allows(Feature::EmbeddedFiles) && v20.allows(Feature::EmbeddedFiles));
     // PDF/A-3 has associated files with PDF 1.7; the other PDF 2.0 features it does not
-    assert!(Feature::AssociatedFiles.check(lemon_pdf::Version::Pdf1_7, Some(lemon_pdf::conformance::PdfAPart::Part3)).is_ok());
-    assert!(Feature::StructureNamespaces.check(lemon_pdf::Version::Pdf1_7, Some(lemon_pdf::conformance::PdfAPart::Part3)).is_err());
+    let pdfa3 = lemon_pdf::conformance::Standards { pdfa: Some(lemon_pdf::conformance::PdfALevel::Pdfa3b), ..Default::default() };
+    assert!(Feature::AssociatedFiles.check(lemon_pdf::Version::Pdf1_7, pdfa3).is_ok());
+    assert!(Feature::StructureNamespaces.check(lemon_pdf::Version::Pdf1_7, pdfa3).is_err());
     // and PDF/A-3 wants every embedded file associated; its relationships are five, not the
     // three that PDF 2.0 adds
     let mut pdfa3 = OutputProfile::<V17, Pdfa3b>::new().build(Vec::new());
@@ -555,7 +556,7 @@ fn the_new_features_need_their_version_and_standard() {
     }
     for refused in [AfRelationship::EncryptedPayload, AfRelationship::FormData, AfRelationship::Schema] {
         let error = OutputProfile::<V17, Pdfa3b>::new().build(Vec::new()).write_associated_file(b"x", AssociatedFileOptions::new(format!("{refused:?}.txt"), "text/plain", refused)).unwrap_err();
-        assert!(matches!(conformance_error(&error), Some(ConformanceError::PdfA { feature: Feature::AfRelationshipPdf2, .. })), "{refused:?}: {error:?}");
+        assert!(matches!(conformance_error(&error), Some(ConformanceError::Standard { feature: Feature::AfRelationshipPdf2, .. })), "{refused:?}: {error:?}");
         // and PDF 2.0 has them
         assert!(OutputProfile::<V20>::new().build(Vec::new()).write_associated_file(b"x", AssociatedFileOptions::new(format!("{refused:?}.txt"), "text/plain", refused)).is_ok());
     }
@@ -568,7 +569,7 @@ fn the_new_features_need_their_version_and_standard() {
     let mut pdfa1_objects = OutputProfile::<V17, Pdfa1b>::new().build(Vec::new());
     let stream = lemon_pdf::stream::Stream::new(EmbeddedFileDict::new("text/plain"), b"x".to_vec());
     let error = pdfa1_objects.write_object(stream).unwrap_err();
-    assert!(matches!(conformance_error(&error), Some(ConformanceError::PdfA { feature: Feature::EmbeddedFiles, .. })));
+    assert!(matches!(conformance_error(&error), Some(ConformanceError::Standard { feature: Feature::EmbeddedFiles, .. })));
     // PDF/A-4 has none either, PDF/A-4f has them and associated files
     let mut pdfa4 = OutputProfile::<V20, Pdfa4>::new().build(Vec::new());
     assert!(pdfa4.write_associated_file(b"x", AssociatedFileOptions::new("x.txt", "text/plain", AfRelationship::Data)).is_err());

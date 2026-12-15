@@ -1,10 +1,11 @@
-//! The documents that the writer makes for PDF/A are validated with veraPDF (see
-//! `common::verapdf` for how to get it; the tests are skipped without).
+//! The documents that the writer makes for PDF/A, PDF/UA and WTPDF are validated with veraPDF
+//! (see `common::verapdf` for how to get it; the tests are skipped without).
 //!
 //! Random documents are drawn from the strategy of `common::recipe` with the profiles of every
-//! level of PDF/A, written in one batch for each level (a run of veraPDF starts a
-//! JVM), and validated. A document that fails is shrunk (a few steps: every try is a run) and
-//! reported with its recipe, the rules that it breaks and the file.
+//! level of PDF/A, of PDF/UA-1 and -2 and of the levels of WTPDF 1.0, and of PDF/A-4f with
+//! PDF/UA-2 or WTPDF (validated against both standards), written in one batch for each level (a
+//! run of veraPDF starts a JVM), and validated. A document that fails is shrunk (a few steps:
+//! every try is a run) and reported with its recipe, the rules that it breaks and the file.
 
 mod common;
 
@@ -35,14 +36,12 @@ fn fails(lib: &std::path::Path, flavour: &str, setup: &Setup, recipe: &Recipe, n
     verapdf::validate(lib, flavour, &[path]).pop().filter(|verdict| !verdict.passed)
 }
 
-fn check_flavour(standard: Std) {
+fn check_documents(standard: Std, strategy: proptest::strategy::BoxedStrategy<(Setup, Recipe)>) {
     let Some(lib) = verapdf::lib() else {
         eprintln!("skipped: VERAPDF_LIB is not set (see tools/fetch_verapdf.sh)");
         return;
     };
     let flavour = standard.flavour().unwrap();
-    let standards: &'static [Std] = Box::leak(Box::new([standard]));
-    let strategy = (setup_strategy(standards), common::recipe::recipe());
     let mut runner = TestRunner::default();
     let mut trees = vec![];
     let mut files = vec![];
@@ -74,7 +73,41 @@ fn check_flavour(standard: Std) {
     let ((setup, recipe), failures) = last;
     let kept = dir().join(format!("{flavour}_failed.pdf"));
     std::fs::write(&kept, render(&setup, &recipe, Disallowed::Skip, &mut vec![]).unwrap()).unwrap();
-    panic!("a document does not conform to PDF/A-{flavour}\nrules: {failures:?}\nsetup: {setup:?}\nrecipe: {recipe:#?}\nfile: {}", kept.display());
+    panic!("a document does not conform to {flavour}\nrules: {failures:?}\nsetup: {setup:?}\nrecipe: {recipe:#?}\nfile: {}", kept.display());
+}
+
+fn check_flavour(standard: Std) {
+    let standards: &'static [Std] = Box::leak(Box::new([standard]));
+    check_documents(standard, (setup_strategy(standards), common::recipe::recipe()).boxed());
+}
+
+/// A recipe made to have what PDF/UA and WTPDF want of a document: tagged, with a title, a
+/// language and the title in the window; no outline and no internal links, whose destinations
+/// would have to be structure destinations.
+fn accessible(mut recipe: Recipe) -> Recipe {
+    recipe.tagged = true;
+    recipe.display_title = true;
+    recipe.meta.title.get_or_insert_with(|| "Title".to_owned());
+    recipe.meta.language.get_or_insert_with(|| "en".to_owned());
+    recipe.outline.clear();
+    for page in &mut recipe.pages {
+        for op in page {
+            if let common::recipe::Op::Link { target, .. } = op {
+                if target.is_err() {
+                    *target = Ok("https://example.com/".to_owned());
+                }
+            }
+        }
+    }
+    recipe
+}
+
+/// The documents that claim PDF/UA (or WTPDF) with `standard`, made to have what those standards
+/// want of them, conform to it.
+fn check_accessible(standard: Std) {
+    let standards: &'static [Std] = Box::leak(Box::new([standard]));
+    let strategy = (setup_strategy(standards), common::recipe::recipe()).prop_map(|(setup, recipe)| (setup, accessible(recipe)));
+    check_documents(standard, strategy.boxed());
 }
 
 fn fails_now(lib: &std::path::Path, flavour: &str, tree: &impl ValueTree<Value = (Setup, Recipe)>, step: usize) -> Option<verapdf::Verdict> {
@@ -137,41 +170,79 @@ fn pdfa_4f_documents_conform() {
     check_flavour(Std::A4f);
 }
 
-/// The documents that claim PDF/UA-1 (with a title, a language, a structure tree) conform to it,
-/// whatever the PDF/A level that they are written for.
+/// The documents that claim PDF/UA-1 conform to it.
 #[test]
 fn pdfua_1_documents_conform() {
+    check_accessible(Std::Ua1);
+}
+
+/// The documents that claim PDF/UA-2 conform to it.
+#[test]
+fn pdfua_2_documents_conform() {
+    check_accessible(Std::Ua2);
+}
+
+/// The documents that claim WTPDF 1.0 accessibility conform to it.
+#[test]
+fn wtpdf_accessibility_documents_conform() {
+    check_accessible(Std::WtpdfAccessibility);
+}
+
+/// The documents that claim WTPDF 1.0 reuse conform to it.
+#[test]
+fn wtpdf_reuse_documents_conform() {
+    check_accessible(Std::WtpdfReuse);
+}
+
+/// The documents that claim PDF/A-4f and PDF/UA-2 (or WTPDF 1.0 accessibility) conform to both
+/// standards: they are validated with the flavour of each.
+fn check_combination(standard: Std, flavours: &[&str]) {
     let Some(lib) = verapdf::lib() else {
         eprintln!("skipped: VERAPDF_LIB is not set (see tools/fetch_verapdf.sh)");
         return;
     };
-    let standards: &'static [Std] = Box::leak(Box::new(Std::ALL));
-    let strategy = (setup_strategy(standards), common::recipe::recipe())
-        .prop_filter("PDF/UA-1 is a PDF 1.n standard", |(setup, _)| setup.version != common::setup::Version::V20)
-        .prop_map(|(setup, mut recipe)| {
-        recipe.ua = true;
-        recipe.tagged = true;
-        recipe.display_title = true;
-        recipe.meta.title.get_or_insert_with(|| "Title".to_owned());
-        recipe.meta.language.get_or_insert_with(|| "en".to_owned());
-        (setup, recipe)
-    });
+    let standards: &'static [Std] = Box::leak(Box::new([standard]));
+    let strategy = (setup_strategy(standards), common::recipe::recipe()).prop_map(|(setup, recipe)| (setup, accessible(recipe)));
     let mut runner = TestRunner::default();
     let mut files = vec![];
     let mut recipes = vec![];
     for case in 0..cases() {
         let (setup, recipe) = strategy.new_tree(&mut runner).unwrap().current();
         let bytes = render(&setup, &recipe, Disallowed::Skip, &mut vec![]).expect("a document with only what the profile allows is written");
-        let path = dir().join(format!("ua1_{case}.pdf"));
+        let path = dir().join(format!("{}_combined_{case}.pdf", standard.flavour().unwrap()));
         std::fs::write(&path, bytes).unwrap();
         files.push(path);
         recipes.push((setup, recipe));
     }
-    let verdicts = verapdf::validate(&lib, "ua1", &files);
-    if let Some((index, verdict)) = verdicts.iter().enumerate().find(|(_, verdict)| !verdict.passed) {
-        let (setup, recipe) = &recipes[index];
-        panic!("a document does not conform to PDF/UA-1\nrules: {:?}\nsetup: {setup:?}\nrecipe: {recipe:#?}\nfile: {}", verdict.failures, verdict.path.display());
+    for flavour in flavours {
+        let verdicts = verapdf::validate(&lib, flavour, &files);
+        if let Some((index, verdict)) = verdicts.iter().enumerate().find(|(_, verdict)| !verdict.passed) {
+            let (setup, recipe) = &recipes[index];
+            panic!(
+                "a document does not conform to {flavour}\nrules: {:?}\nsetup: {setup:?}\nrecipe: {recipe:#?}\nfile: {}",
+                verdict.failures,
+                verdict.path.display()
+            );
+        }
     }
+}
+
+/// PDF/A-4f with PDF/UA-2.
+#[test]
+fn pdfa4f_with_pdfua2_documents_conform() {
+    check_combination(Std::A4fUa2, &["4f", "ua2"]);
+}
+
+/// PDF/A-4f with WTPDF 1.0 accessibility.
+#[test]
+fn pdfa4f_with_wtpdf_documents_conform() {
+    check_combination(Std::A4fWtpdfAccessibility, &["4f", "wt1a"]);
+}
+
+/// PDF/A-3b with PDF/UA-1, whose `pdfuaid` properties the XMP schema of PDF/A declares.
+#[test]
+fn pdfa3b_with_pdfua1_documents_conform() {
+    check_combination(Std::A3bUa1, &["3b", "ua1"]);
 }
 
 /// A PDF/A-4f document with a native MathML namespace subtree, PDF 2.0 roles, a namespace-

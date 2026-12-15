@@ -1,7 +1,7 @@
-//! The features of PDF that depend on the version of the file or on the standard (PDF/A) that it
-//! conforms to, and the errors that writing them gives.
+//! The features of PDF that depend on the version of the file or on the standards that it claims
+//! (PDF/A, PDF/UA, WTPDF), and the errors that writing them gives.
 //!
-//! The rules are in one place: [`Feature::min_version`] and [`Feature::pdfa_reason`]. The code that
+//! The rules are in one place: [`Feature::min_version`] and [`Feature::standard_reason`]. The code that
 //! writes a feature calls [`DocumentContext::require`] with it first (there is no magic: grep for
 //! `require(`), and a feature that the document may not have is an error of the kind
 //! [`ConformanceError`], so that no file is written with it. The check is on what is *written*:
@@ -204,6 +204,126 @@ fn parse_pdfa4(text: &str, rest: &str) -> Result<PdfALevel, String> {
     }
 }
 
+/// A part of PDF/UA (ISO 14289) that a file claims.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PdfUa {
+    /// ISO 14289-1: PDF/UA-1, a standard of PDF 1.x.
+    Part1,
+    /// ISO 14289-2: PDF/UA-2, a standard of PDF 2.0.
+    Part2,
+}
+
+impl fmt::Display for PdfUa {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PDF/UA-{}", self.number())
+    }
+}
+
+impl PdfUa {
+    /// The number of the part: 1 or 2.
+    pub const fn number(self) -> u8 {
+        match self {
+            PdfUa::Part1 => 1,
+            PdfUa::Part2 => 2,
+        }
+    }
+
+    /// The revision that `pdfuaid:rev` states: 2024 for part 2; part 1 has no revision entry
+    /// (ISO 14289-2, 5).
+    pub const fn revision(self) -> Option<u16> {
+        match self {
+            PdfUa::Part1 => None,
+            PdfUa::Part2 => Some(2024),
+        }
+    }
+}
+
+/// The conformance level of WTPDF 1.0 (Well-Tagged PDF: the profile of PDF 2.0 for accessibility
+/// and reuse, of the PDF Association). A file identifies it with a PDF Declaration.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Wtpdf {
+    /// The conformance level for accessibility.
+    Accessibility,
+    /// The conformance level for reuse.
+    Reuse,
+}
+
+impl Wtpdf {
+    /// The URI that the PDF Declaration of the level states (`pdfd:conformsTo`).
+    pub const fn declaration(self) -> &'static str {
+        match self {
+            Wtpdf::Accessibility => "http://pdfa.org/declarations/wtpdf#accessibility1.0",
+            Wtpdf::Reuse => "http://pdfa.org/declarations/wtpdf#reuse1.0",
+        }
+    }
+}
+
+impl fmt::Display for Wtpdf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Wtpdf::Accessibility => "WTPDF 1.0 accessibility",
+            Wtpdf::Reuse => "WTPDF 1.0 reuse",
+        })
+    }
+}
+
+/// The standards that a file is written for: the claims of its profile, which are also its
+/// identification in the XMP metadata. There is no type parameter: a `WriterConfig`, a
+/// `DocumentContext` and a formatter carry them.
+///
+/// They are not alternatives: a file can conform to PDF/A-4f, PDF/UA-2 and WTPDF 1.0 at the same
+/// time. `OutputProfile` takes one standard as a type ([`Standard`]); a program that needs a
+/// combination implements it for a type of its own and sets the constants.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub struct Standards {
+    /// The level of PDF/A, if the file is written for PDF/A.
+    pub pdfa: Option<PdfALevel>,
+    /// The part of PDF/UA, if the file claims PDF/UA.
+    pub pdfua: Option<PdfUa>,
+    /// The conformance level of WTPDF 1.0, if the file claims it.
+    pub wtpdf: Option<Wtpdf>,
+}
+
+impl Standards {
+    /// The standards of the profile type `S`.
+    pub fn of<S: Standard>() -> Self {
+        Standards { pdfa: S::PDFA, pdfua: S::PDFUA, wtpdf: S::WTPDF }
+    }
+
+    /// The standards that the file claims, one at a time: PDF/A, then PDF/UA, then WTPDF.
+    pub fn claims(self) -> impl Iterator<Item = StandardClaim> {
+        [
+            self.pdfa.map(|level| StandardClaim::PdfA(level.part())),
+            self.pdfua.map(StandardClaim::PdfUa),
+            self.wtpdf.map(StandardClaim::Wtpdf),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+/// One standard that a file claims: a part of PDF/A or of PDF/UA, a conformance level of WTPDF.
+/// It names the standard that a [`ConformanceError`] says refused a feature.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum StandardClaim {
+    /// A part of PDF/A.
+    PdfA(PdfAPart),
+    /// A part of PDF/UA.
+    PdfUa(PdfUa),
+    /// A conformance level of WTPDF 1.0.
+    Wtpdf(Wtpdf),
+}
+
+impl fmt::Display for StandardClaim {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StandardClaim::PdfA(part) => part.fmt(f),
+            StandardClaim::PdfUa(part) => part.fmt(f),
+            StandardClaim::Wtpdf(level) => level.fmt(f),
+        }
+    }
+}
+
 /// Something that a document can have that not every version or standard allows.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -320,7 +440,20 @@ impl Feature {
 }
 
 impl Feature {
-    /// Whether a file of `pdfa` decides about the feature itself, although its
+    /// Why `standard` does not allow the feature, or `None` if it does.
+    pub fn standard_reason(self, standard: StandardClaim) -> Option<&'static str> {
+        match standard {
+            StandardClaim::PdfA(part) => self.pdfa_reason(part),
+            // ISO 14289-1, 7.21.4.2 and ISO 14289-2, 8.4.5.5.1: fonts have to be embedded; WTPDF
+            // 1.0, 8.4.5.5.1 says the same.
+            StandardClaim::PdfUa(_) | StandardClaim::Wtpdf(_) => match self {
+                Feature::UnembeddedFont => Some("all fonts have to be embedded (ISO 14289, 7.21.4.2 and 8.4.5.5.1; WTPDF 1.0, 8.4.5.5.1)"),
+                _ => None,
+            },
+        }
+    }
+
+    /// Whether a file of `standards` decides about the feature itself, although its
     /// [`min_version`](Self::min_version) is newer than the version of the file: PDF/A-3 is
     /// PDF 1.7 and makes every embedded file an associated file, with PDF 2.0's
     /// `/AFRelationship` and `/AF` entries (ISO 19005-3, 6.8 and Annex E), of which it has five
@@ -328,9 +461,9 @@ impl Feature {
     /// them, not the version. The other features whose minimum version is PDF 2.0 are not in a
     /// file of an older version under PDF/A-3: the namespaces and structure types of PDF 2.0
     /// are not PDF 1.7.
-    pub fn allowed_by_standard(self, pdfa: Option<PdfAPart>) -> bool {
+    pub fn allowed_by_standard(self, standards: Standards) -> bool {
         matches!(self, Feature::AssociatedFiles | Feature::AfRelationshipPdf2)
-            && pdfa == Some(PdfAPart::Part3)
+            && standards.pdfa.map(PdfALevel::part) == Some(PdfAPart::Part3)
     }
 }
 
@@ -340,7 +473,7 @@ pub enum ConformanceError {
     /// The version of the file is older than the one that has the feature.
     Version { feature: Feature, required: Version, actual: Version },
     /// The standard that the file is written for does not allow the feature.
-    PdfA { feature: Feature, part: PdfAPart, reason: &'static str },
+    Standard { feature: Feature, standard: StandardClaim, reason: &'static str },
 }
 
 impl fmt::Display for ConformanceError {
@@ -349,8 +482,8 @@ impl fmt::Display for ConformanceError {
             ConformanceError::Version { feature, required, actual } => {
                 write!(f, "{} needs PDF {}, the file is PDF {}", feature.name(), required, actual)
             }
-            ConformanceError::PdfA { feature, part, reason } => {
-                write!(f, "{} is not allowed in {}: {}", feature.name(), part, reason)
+            ConformanceError::Standard { feature, standard, reason } => {
+                write!(f, "{} is not allowed in {}: {}", feature.name(), standard, reason)
             }
         }
     }
@@ -365,15 +498,15 @@ impl From<ConformanceError> for std::io::Error {
 }
 
 impl Feature {
-    /// Whether a file of `version`, written for `pdfa` (if it is), may have the feature.
-    pub fn check(self, version: Version, pdfa: Option<PdfAPart>) -> Result<(), ConformanceError> {
+    /// Whether a file of `version`, written for `standards`, may have the feature.
+    pub fn check(self, version: Version, standards: Standards) -> Result<(), ConformanceError> {
         let required = self.min_version();
-        if version < required && !self.allowed_by_standard(pdfa) {
+        if version < required && !self.allowed_by_standard(standards) {
             return Err(ConformanceError::Version { feature: self, required, actual: version });
         }
-        if let Some(part) = pdfa {
-            if let Some(reason) = self.pdfa_reason(part) {
-                return Err(ConformanceError::PdfA { feature: self, part, reason });
+        for standard in standards.claims() {
+            if let Some(reason) = self.standard_reason(standard) {
+                return Err(ConformanceError::Standard { feature: self, standard, reason });
             }
         }
         Ok(())
@@ -412,7 +545,7 @@ impl Resolved {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct WriterConfig {
     version: Version,
-    pdfa: Option<PdfALevel>,
+    standards: Standards,
     resolved: Resolved,
 }
 
@@ -422,9 +555,24 @@ impl WriterConfig {
         self.version
     }
 
+    /// The standards that the file claims.
+    pub fn standards(&self) -> Standards {
+        self.standards
+    }
+
     /// The level of PDF/A that the file is written for, if it is.
     pub fn pdfa_level(&self) -> Option<PdfALevel> {
-        self.pdfa
+        self.standards.pdfa
+    }
+
+    /// The part of PDF/UA that the file claims, if it does.
+    pub fn pdfua(&self) -> Option<PdfUa> {
+        self.standards.pdfua
+    }
+
+    /// The conformance level of WTPDF 1.0 that the file claims, if it does.
+    pub fn wtpdf(&self) -> Option<Wtpdf> {
+        self.standards.wtpdf
     }
 
     /// Whether the file has only ASCII bytes.
@@ -457,19 +605,33 @@ impl<'a> DocumentContext<'a> {
     pub fn new<W: 'a + std::io::Write>(writer: W, config: WriterConfig) -> Self {
         let mut context = Self::from_writer(writer, config.version);
         context.resolved = config.resolved;
-        context.pdfa = config.pdfa.map(PdfALevel::part);
-        context.pdfa_level = config.pdfa;
+        context.standards = config.standards;
         context
+    }
+
+    /// The standards that the document claims.
+    pub fn standards(&self) -> Standards {
+        self.standards
     }
 
     /// The level of PDF/A that the document is written for, if it is.
     pub fn pdfa_level(&self) -> Option<PdfALevel> {
-        self.pdfa_level
+        self.standards.pdfa
     }
 
     /// The part of PDF/A that the document is written for, if it is.
     pub fn pdfa(&self) -> Option<PdfAPart> {
-        self.pdfa
+        self.standards.pdfa.map(PdfALevel::part)
+    }
+
+    /// The part of PDF/UA that the document claims, if it does.
+    pub fn pdfua(&self) -> Option<PdfUa> {
+        self.standards.pdfua
+    }
+
+    /// The conformance level of WTPDF 1.0 that the document claims, if it does.
+    pub fn wtpdf(&self) -> Option<Wtpdf> {
+        self.standards.wtpdf
     }
 
     /// Whether the file has only ASCII bytes.
@@ -504,13 +666,13 @@ impl<'a> DocumentContext<'a> {
     /// Fails if the version of the file or the PDF/A part of the document does not allow `feature`.
     /// Call it before writing anything that has the feature.
     pub fn require(&self, feature: Feature) -> std::io::Result<()> {
-        Ok(feature.check(self.version, self.pdfa)?)
+        Ok(feature.check(self.version, self.standards)?)
     }
 
     /// Whether the version of the file and the PDF/A part of the document allow `feature`: the
     /// question to ask before choosing how to draw something, where `require` is what fails.
     pub fn allows(&self, feature: Feature) -> bool {
-        feature.check(self.version, self.pdfa).is_ok()
+        feature.check(self.version, self.standards).is_ok()
     }
 }
 
@@ -558,18 +720,24 @@ ladder! {
 }
 
 /// A standard that a document conforms to, as a type, for [`OutputProfile`].
+///
+/// The standards of the crate are the levels of PDF/A, PDF/UA-1 and PDF/UA-2, and the conformance
+/// levels of WTPDF 1.0. A document that claims several of them at once (PDF/A-4f with PDF/UA-2,
+/// for example) has a profile type of its own that sets the constants of all of them.
 pub trait Standard {
-    /// The level of PDF/A, if it is one.
-    const PDFA: Option<PdfALevel>;
+    /// The level of PDF/A, if the standard is one.
+    const PDFA: Option<PdfALevel> = None;
+    /// The part of PDF/UA, if the standard is one.
+    const PDFUA: Option<PdfUa> = None;
+    /// The conformance level of WTPDF 1.0, if the standard is one.
+    const WTPDF: Option<Wtpdf> = None;
 }
 
 /// No standard: only the version limits what the document may have.
 #[derive(Debug, Copy, Clone)]
 pub enum NoStandard {}
 
-impl Standard for NoStandard {
-    const PDFA: Option<PdfALevel> = None;
-}
+impl Standard for NoStandard {}
 
 /// The standards that allow cross-reference streams (the version has to as well: `AtLeast15`).
 pub trait AllowsXrefStreams: Standard {}
@@ -582,7 +750,7 @@ impl AllowsObjectStreams for NoStandard {}
 /// The levels of PDF/A as types, for [`OutputProfile`]: `standard::Pdfa2b` is the type of
 /// `PdfALevel::Pdfa2b`.
 pub mod standard {
-    use super::{AllowsObjectStreams, AllowsXrefStreams, PdfALevel, Standard};
+    use super::{AllowsObjectStreams, AllowsXrefStreams, PdfALevel, PdfUa, Standard, Wtpdf};
 
     macro_rules! levels {
         ($($(#[$doc:meta])* $name:ident: $object_streams:tt;)*) => {$(
@@ -625,6 +793,42 @@ pub mod standard {
         /// PDF/A-4f (ISO 19005-4, Annex A): with embedded files.
         Pdfa4f: yes;
     }
+
+    /// PDF/UA-1 (ISO 14289-1), with PDF 1.7.
+    #[derive(Debug, Copy, Clone)]
+    pub enum Pdfua1 {}
+    impl Standard for Pdfua1 {
+        const PDFUA: Option<PdfUa> = Some(PdfUa::Part1);
+    }
+    impl AllowsXrefStreams for Pdfua1 {}
+    impl AllowsObjectStreams for Pdfua1 {}
+
+    /// PDF/UA-2 (ISO 14289-2), with PDF 2.0.
+    #[derive(Debug, Copy, Clone)]
+    pub enum Pdfua2 {}
+    impl Standard for Pdfua2 {
+        const PDFUA: Option<PdfUa> = Some(PdfUa::Part2);
+    }
+    impl AllowsXrefStreams for Pdfua2 {}
+    impl AllowsObjectStreams for Pdfua2 {}
+
+    /// WTPDF 1.0, conformance level for accessibility.
+    #[derive(Debug, Copy, Clone)]
+    pub enum WtpdfAccessibility {}
+    impl Standard for WtpdfAccessibility {
+        const WTPDF: Option<Wtpdf> = Some(Wtpdf::Accessibility);
+    }
+    impl AllowsXrefStreams for WtpdfAccessibility {}
+    impl AllowsObjectStreams for WtpdfAccessibility {}
+
+    /// WTPDF 1.0, conformance level for reuse.
+    #[derive(Debug, Copy, Clone)]
+    pub enum WtpdfReuse {}
+    impl Standard for WtpdfReuse {
+        const WTPDF: Option<Wtpdf> = Some(Wtpdf::Reuse);
+    }
+    impl AllowsXrefStreams for WtpdfReuse {}
+    impl AllowsObjectStreams for WtpdfReuse {}
 }
 
 /// How the bytes of the file may look, as a type, for [`OutputProfile`].
@@ -653,6 +857,10 @@ impl Encoding for AsciiOnly {
 pub trait AllowsEncoding<E: Encoding>: Standard {}
 impl<S: Standard> AllowsEncoding<Binary> for S {}
 impl AllowsEncoding<AsciiOnly> for NoStandard {}
+impl AllowsEncoding<AsciiOnly> for standard::Pdfua1 {}
+impl AllowsEncoding<AsciiOnly> for standard::Pdfua2 {}
+impl AllowsEncoding<AsciiOnly> for standard::WtpdfAccessibility {}
+impl AllowsEncoding<AsciiOnly> for standard::WtpdfReuse {}
 
 /// The encodings that may have binary data, like object streams.
 pub trait AllowsBinary: Encoding {}
@@ -706,8 +914,16 @@ impl AllowsBinary for Binary {}
 /// [`config`](Self::config) has no type parameters, so the types do not spread through the rest
 /// of the API; it says which features are on (`WriterConfig::object_streams` and the like).
 ///
-/// The PDF/A levels have rules that are not about the features that are checked here (the XMP
-/// metadata, the output intent); the profile does not write those.
+/// The profile is what can be guaranteed while objects are written: it refuses what the version
+/// and the standards of the file do not allow, and it gives the version and the standards to the
+/// document context, which writes the identification into the XMP metadata with `set_xmp`. It is
+/// not a validator: the rules of the standards that are about the document that is authored (the
+/// reading order, the roles of the structure tree, labels and alternate texts, the destination of
+/// a link) are not checked, and a file written with a profile is no claim of conformance to the
+/// standard. `tests/verapdf.rs` validates what the writer makes with veraPDF.
+///
+/// Some rules of PDF/A are not about the features that are checked here either (the output
+/// intent); the profile does not write that.
 #[derive(Debug)]
 pub struct OutputProfile<V: PdfVersion, S: Standard = NoStandard, E: Encoding = Binary> {
     object_streams: bool,
@@ -732,10 +948,10 @@ impl<V: PdfVersion, S: StandardFor<V> + AllowsEncoding<E>, E: Encoding> OutputPr
     /// most programs want; the features that it switches on can grow with the crate, so use `new`
     /// and the `enable_` methods for a file whose bytes must not change with an update.
     pub fn recommended() -> Self {
-        let part = S::PDFA.map(PdfALevel::part);
+        let standards = Standards::of::<S>();
         let compact = !E::ASCII
-            && Feature::ObjectStreams.check(V::VERSION, part).is_ok()
-            && Feature::XrefStreams.check(V::VERSION, part).is_ok();
+            && Feature::ObjectStreams.check(V::VERSION, standards).is_ok()
+            && Feature::XrefStreams.check(V::VERSION, standards).is_ok();
         OutputProfile {
             object_streams: compact,
             xref_streams: compact,
@@ -763,7 +979,7 @@ impl<V: PdfVersion, S: StandardFor<V>, E: Encoding> OutputProfile<V, S, E> {
     pub fn config(self) -> WriterConfig {
         WriterConfig {
             version: V::VERSION,
-            pdfa: S::PDFA,
+            standards: Standards::of::<S>(),
             resolved: Resolved {
                 ascii_only: E::ASCII,
                 object_streams: self.object_streams,
@@ -819,6 +1035,24 @@ impl<V: AtLeast15, S: AllowsObjectStreams, E: AllowsBinary> OutputProfile<V, S, 
 /// // PDF/A-3 is PDF 1.7, not 1.4
 /// let _ = OutputProfile::<V14, Pdfa3a>::new();
 /// ```
+///
+/// ```compile_fail
+/// use lemon_pdf::conformance::{standard::Pdfua2, OutputProfile, V17};
+/// // PDF/UA-2 is a standard of PDF 2.0
+/// let _ = OutputProfile::<V17, Pdfua2>::new();
+/// ```
+///
+/// ```compile_fail
+/// use lemon_pdf::conformance::{standard::WtpdfReuse, OutputProfile, V17};
+/// // and WTPDF 1.0 is one of PDF 2.0
+/// let _ = OutputProfile::<V17, WtpdfReuse>::new();
+/// ```
+///
+/// ```compile_fail
+/// use lemon_pdf::conformance::{standard::Pdfua1, OutputProfile, V20};
+/// // PDF/UA-1 is a standard of PDF 1.x
+/// let _ = OutputProfile::<V20, Pdfua1>::new();
+/// ```
 pub trait StandardFor<V: PdfVersion>: Standard {}
 
 macro_rules! standard_versions {
@@ -839,6 +1073,10 @@ standard_versions! {
     Pdfa4: V20;
     Pdfa4e: V20;
     Pdfa4f: V20;
+    Pdfua1: V14, V15, V16, V17;
+    Pdfua2: V20;
+    WtpdfAccessibility: V20;
+    WtpdfReuse: V20;
 }
 
 impl<V: AtLeast14> StandardFor<V> for NoStandard {}
@@ -875,8 +1113,14 @@ mod tests {
         context::<V17, NoStandard>().set_viewer_preferences(duplex).unwrap();
         // PDF/A-1 does not allow an ICC profile of version 4 or 16-bit images
         let pdfa1 = context::<V17, Pdfa1b>();
-        assert!(matches!(error(pdfa1.require(Feature::IccProfileV4)), ConformanceError::PdfA { .. }));
-        assert!(matches!(error(pdfa1.require(Feature::SixteenBitImages)), ConformanceError::PdfA { .. }));
+        assert!(matches!(
+            error(pdfa1.require(Feature::IccProfileV4)),
+            ConformanceError::Standard { standard: StandardClaim::PdfA(PdfAPart::Part1), .. }
+        ));
+        assert!(matches!(
+            error(pdfa1.require(Feature::SixteenBitImages)),
+            ConformanceError::Standard { standard: StandardClaim::PdfA(PdfAPart::Part1), .. }
+        ));
         context::<V17, Pdfa2b>().require(Feature::SixteenBitImages).unwrap();
         context::<V17, Pdfa2b>().require(Feature::IccProfileV4).unwrap();
     }
@@ -900,7 +1144,10 @@ mod tests {
     fn pdfa1_forbids_transparency_and_object_streams() {
         let context = context::<V17, Pdfa1b>();
         assert!(!context.object_streams());
-        assert!(matches!(error(context.require(Feature::Transparency)), ConformanceError::PdfA { part: PdfAPart::Part1, .. }));
+        assert!(matches!(
+            error(context.require(Feature::Transparency)),
+            ConformanceError::Standard { standard: StandardClaim::PdfA(PdfAPart::Part1), .. }
+        ));
         assert!(context.require(Feature::ObjectStreams).is_err());
         assert_eq!(context.pdfa_level(), Some(PdfALevel::Pdfa1b));
     }
@@ -923,18 +1170,18 @@ mod tests {
     #[test]
     fn the_capability_traits_follow_the_rules() {
         fn allowed<V: PdfVersion, S: Standard>() -> bool {
-            Feature::ObjectStreams.check(V::VERSION, S::PDFA.map(PdfALevel::part)).is_ok()
+            Feature::ObjectStreams.check(V::VERSION, Standards::of::<S>()).is_ok()
         }
         fn version_allows<V: AtLeast15>() {
             assert!(Feature::ObjectStreams.min_version() <= V::VERSION);
         }
         fn standard_allows<S: AllowsObjectStreams>() {
             assert!(allowed::<V17, S>());
-            assert!(Feature::XrefStreams.check(V17::VERSION, S::PDFA.map(PdfALevel::part)).is_ok());
+            assert!(Feature::XrefStreams.check(V17::VERSION, Standards::of::<S>()).is_ok());
         }
         fn standard_forbids<S: Standard>() {
             assert!(!allowed::<V17, S>());
-            assert!(Feature::XrefStreams.check(V17::VERSION, S::PDFA.map(PdfALevel::part)).is_err());
+            assert!(Feature::XrefStreams.check(V17::VERSION, Standards::of::<S>()).is_err());
         }
         version_allows::<V15>();
         version_allows::<V16>();
@@ -1000,7 +1247,7 @@ mod tests {
     fn the_configuration_of_a_profile_is_always_allowed() {
         fn check<V: AtLeast15, S: AllowsObjectStreams + StandardFor<V>>() {
             let config = OutputProfile::<V, S>::new().enable_object_streams().config();
-            Feature::ObjectStreams.check(config.version(), config.pdfa_level().map(PdfALevel::part)).unwrap();
+            Feature::ObjectStreams.check(config.version(), config.standards()).unwrap();
             assert!(config.object_streams());
         }
         check::<V15, NoStandard>();
@@ -1020,6 +1267,48 @@ mod tests {
         assert!(!OutputProfile::<V17, NoStandard, AsciiOnly>::recommended().config().xref_streams());
         assert!(!OutputProfile::<V14>::recommended().config().xref_streams());
         assert!(OutputProfile::<V17>::recommended().config().xref_streams());
+    }
+
+    #[test]
+    fn pdfua_and_wtpdf_forbid_unembedded_fonts_only() {
+        let pdfua2 = context::<V20, Pdfua2>();
+        assert_eq!(pdfua2.pdfa_level(), None);
+        assert_eq!(pdfua2.standards().pdfua, Some(PdfUa::Part2));
+        assert!(matches!(
+            error(pdfua2.require(Feature::UnembeddedFont)),
+            ConformanceError::Standard { standard: StandardClaim::PdfUa(PdfUa::Part2), .. }
+        ));
+        pdfua2.require(Feature::Transparency).unwrap();
+        pdfua2.require(Feature::ObjectStreams).unwrap();
+        pdfua2.require(Feature::AssociatedFiles).unwrap();
+        // PDF/UA-1 is the standard of PDF 1.x
+        assert!(matches!(
+            error(context::<V17, Pdfua1>().require(Feature::UnembeddedFont)),
+            ConformanceError::Standard { standard: StandardClaim::PdfUa(PdfUa::Part1), .. }
+        ));
+        context::<V17, Pdfua1>().require(Feature::StructureNamespaces).ok();
+        assert!(context::<V17, Pdfua1>().require(Feature::StructureNamespaces).is_err());
+        assert_eq!(context::<V20, WtpdfAccessibility>().standards().wtpdf, Some(Wtpdf::Accessibility));
+        let reuse = context::<V20, WtpdfReuse>();
+        assert_eq!(reuse.standards().wtpdf, Some(Wtpdf::Reuse));
+        assert!(matches!(
+            error(reuse.require(Feature::UnembeddedFont)),
+            ConformanceError::Standard { standard: StandardClaim::Wtpdf(Wtpdf::Reuse), .. }
+        ));
+        assert_eq!(PdfUa::Part2.revision(), Some(2024));
+        assert_eq!(PdfUa::Part1.revision(), None);
+        assert_eq!(PdfUa::Part2.to_string(), "PDF/UA-2");
+        assert_eq!(Wtpdf::Accessibility.declaration(), "http://pdfa.org/declarations/wtpdf#accessibility1.0");
+        // the claims in the order that the errors check them: PDF/A, PDF/UA, WTPDF
+        let claims: Vec<String> = Standards {
+            pdfa: Some(PdfALevel::Pdfa4f),
+            pdfua: Some(PdfUa::Part2),
+            wtpdf: Some(Wtpdf::Accessibility),
+        }
+        .claims()
+        .map(|claim| claim.to_string())
+        .collect();
+        assert_eq!(claims, ["PDF/A-4f", "PDF/UA-2", "WTPDF 1.0 accessibility"]);
     }
 
     #[test]

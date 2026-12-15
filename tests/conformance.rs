@@ -31,7 +31,7 @@ fn translucent_graphics_states_are_errors_in_pdfa1_only() {
         });
         assert_eq!(result.is_ok(), ok, "{part:?}");
         if let Err(error) = result {
-            assert!(matches!(conformance_error(error), ConformanceError::PdfA { feature: Feature::Transparency, .. }));
+            assert!(matches!(conformance_error(error), ConformanceError::Standard { feature: Feature::Transparency, .. }));
         }
     }
 }
@@ -275,9 +275,44 @@ fn sixteen_bit_images_and_icc_v4_profiles_need_pdf_15() {
     assert!(info.major_version >= 3, "the profile is meant to be version 4");
     {
         let error = conformance_error(document(Some(PdfAPart::Part1)).write_icc_profile(v4.clone(), 3).unwrap_err());
-        assert!(matches!(error, ConformanceError::PdfA { .. }), "{error}");
+        assert!(matches!(error, ConformanceError::Standard { .. }), "{error}");
         assert!(old.write_icc_profile(v4.clone(), 3).is_err());
         document(Some(PdfAPart::Part2)).write_icc_profile(v4, 3).unwrap();
     }
     document(Some(PdfAPart::Part1)).write_icc_profile(lemon_pdf::icc::srgb_profile(), 3).unwrap();
+}
+
+#[test]
+fn the_profile_identifies_pdfua_and_wtpdf_in_the_metadata() {
+    use lemon_pdf::conformance::standard::{Pdfua2, WtpdfAccessibility, WtpdfReuse};
+    use lemon_pdf::conformance::{PdfUa, Wtpdf};
+    use lemon_pdf::xmp::XmpMetadata;
+
+    fn written<V: lemon_pdf::conformance::PdfVersion, S: lemon_pdf::conformance::StandardFor<V>>() -> String {
+        let mut output = Vec::new();
+        {
+            let mut context = OutputProfile::<V, S>::new().build(&mut output);
+            context.set_xmp(&XmpMetadata { title: Some("T".into()), ..Default::default() }).unwrap();
+            context.finish().unwrap();
+        }
+        String::from_utf8_lossy(&output).into_owned()
+    }
+
+    let ua2 = written::<V20, Pdfua2>();
+    assert!(ua2.contains("<pdfuaid:part>2</pdfuaid:part>") && ua2.contains("<pdfuaid:rev>2024</pdfuaid:rev>"));
+    assert!(!ua2.contains("pdfaid") && !ua2.contains("pdfd:"));
+
+    let accessibility = written::<V20, WtpdfAccessibility>();
+    assert!(accessibility.contains("<pdfd:conformsTo>http://pdfa.org/declarations/wtpdf#accessibility1.0</pdfd:conformsTo>"));
+    assert!(!accessibility.contains("<pdfuaid:") && !accessibility.contains("pdfaid"));
+    let reuse = written::<V20, WtpdfReuse>();
+    assert!(reuse.contains("http://pdfa.org/declarations/wtpdf#reuse1.0"));
+
+    let context = OutputProfile::<V20, Pdfua2>::new().build(Vec::new());
+    assert_eq!(context.pdfua(), Some(PdfUa::Part2));
+    assert_eq!(context.wtpdf(), None);
+    assert_eq!(context.pdfa_level(), None);
+    let context = OutputProfile::<V20, WtpdfAccessibility>::new().build(Vec::new());
+    assert_eq!(context.wtpdf(), Some(Wtpdf::Accessibility));
+    assert_eq!(context.pdfua(), None);
 }

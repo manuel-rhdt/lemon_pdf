@@ -28,11 +28,19 @@ pub enum Std {
     A4,
     A4e,
     A4f,
+    Ua1,
+    Ua2,
+    WtpdfAccessibility,
+    WtpdfReuse,
+    A4fUa2,
+    A4fWtpdfAccessibility,
+    A3bUa1,
 }
 
 impl Std {
-    pub const ALL: [Std; 12] = [
+    pub const ALL: [Std; 19] = [
         Std::None, Std::A1a, Std::A1b, Std::A2a, Std::A2b, Std::A2u, Std::A3a, Std::A3b, Std::A3u, Std::A4, Std::A4e, Std::A4f,
+        Std::Ua1, Std::Ua2, Std::WtpdfAccessibility, Std::WtpdfReuse, Std::A4fUa2, Std::A4fWtpdfAccessibility, Std::A3bUa1,
     ];
 
     /// The flavour that veraPDF validates the standard with.
@@ -50,12 +58,33 @@ impl Std {
             Std::A4 => Some("4"),
             Std::A4e => Some("4e"),
             Std::A4f => Some("4f"),
+            Std::Ua1 => Some("ua1"),
+            Std::Ua2 => Some("ua2"),
+            Std::WtpdfAccessibility => Some("wt1a"),
+            Std::WtpdfReuse => Some("wt1r"),
+            // the two flavours of the combinations, the accessibility one here (the PDF/A one is
+            // the same as that of `A4f`)
+            Std::A4fUa2 => Some("ua2"),
+            Std::A4fWtpdfAccessibility => Some("wt1a"),
+            Std::A3bUa1 => Some("ua1"),
         }
     }
 
-    /// Whether the level needs a tagged PDF.
+    /// Whether the standard needs a tagged PDF.
     pub fn needs_tags(self) -> bool {
-        matches!(self, Std::A1a | Std::A2a | Std::A3a)
+        matches!(
+            self,
+            Std::A1a
+                | Std::A2a
+                | Std::A3a
+                | Std::Ua1
+                | Std::Ua2
+                | Std::WtpdfAccessibility
+                | Std::WtpdfReuse
+                | Std::A4fUa2
+                | Std::A4fWtpdfAccessibility
+                | Std::A3bUa1
+        )
     }
 
     /// Whether the standard is PDF/A-4, which needs PDF 2.0 (and the version of the setup
@@ -64,6 +93,40 @@ impl Std {
         matches!(self, Std::A4 | Std::A4e | Std::A4f)
     }
 }
+
+/// PDF/A-4f with PDF/UA-2: two standards that the crate's standard types do not compose, so the
+/// tests have a type of their own that implements `Standard`, as a program would.
+#[derive(Debug, Copy, Clone)]
+pub enum A4fUa2 {}
+impl Standard for A4fUa2 {
+    const PDFA: Option<PdfALevel> = Some(PdfALevel::Pdfa4f);
+    const PDFUA: Option<PdfUa> = Some(PdfUa::Part2);
+}
+impl StandardFor<V20> for A4fUa2 {}
+impl AllowsXrefStreams for A4fUa2 {}
+impl AllowsObjectStreams for A4fUa2 {}
+
+/// PDF/A-4f with WTPDF 1.0 accessibility.
+#[derive(Debug, Copy, Clone)]
+pub enum A4fWtpdfAccessibility {}
+impl Standard for A4fWtpdfAccessibility {
+    const PDFA: Option<PdfALevel> = Some(PdfALevel::Pdfa4f);
+    const WTPDF: Option<Wtpdf> = Some(Wtpdf::Accessibility);
+}
+impl StandardFor<V20> for A4fWtpdfAccessibility {}
+impl AllowsXrefStreams for A4fWtpdfAccessibility {}
+impl AllowsObjectStreams for A4fWtpdfAccessibility {}
+
+/// PDF/A-3b with PDF/UA-1.
+#[derive(Debug, Copy, Clone)]
+pub enum A3bUa1 {}
+impl Standard for A3bUa1 {
+    const PDFA: Option<PdfALevel> = Some(PdfALevel::Pdfa3b);
+    const PDFUA: Option<PdfUa> = Some(PdfUa::Part1);
+}
+impl StandardFor<V17> for A3bUa1 {}
+impl AllowsXrefStreams for A3bUa1 {}
+impl AllowsObjectStreams for A3bUa1 {}
 
 /// Whether `setup` is a combination that a profile exists for: PDF/A-4 with PDF 2.0, PDF/A-3
 /// with PDF 1.7, PDF/A-2 with PDF 1.5 or later (of 1.x), PDF/A-1 with any 1.x, anything with
@@ -78,7 +141,16 @@ pub fn valid(setup: &Setup) -> bool {
         (Version::V17, Std::A1a | Std::A1b | Std::A2a | Std::A2b | Std::A2u | Std::A3a | Std::A3b | Std::A3u) => true,
         (Version::V17, Std::A4 | Std::A4e | Std::A4f) => false,
         (Version::V20, Std::A4 | Std::A4e | Std::A4f) => true,
-        (Version::V20, Std::A1a | Std::A1b | Std::A2a | Std::A2b | Std::A2u | Std::A3a | Std::A3b | Std::A3u) => false,
+        (Version::V14 | Version::V15 | Version::V16 | Version::V17, Std::Ua1) => true,
+        (Version::V20, Std::Ua2 | Std::WtpdfAccessibility | Std::WtpdfReuse) => true,
+        (Version::V20, Std::A4fUa2 | Std::A4fWtpdfAccessibility) => true,
+        (Version::V17, Std::A3bUa1) => true,
+        (
+            Version::V14 | Version::V15 | Version::V16 | Version::V17,
+            Std::Ua2 | Std::WtpdfAccessibility | Std::WtpdfReuse | Std::A4fUa2 | Std::A4fWtpdfAccessibility,
+        ) => false,
+        (Version::V14 | Version::V15 | Version::V16 | Version::V20, Std::A3bUa1) => false,
+        (Version::V20, Std::A1a | Std::A1b | Std::A2a | Std::A2b | Std::A2u | Std::A3a | Std::A3b | Std::A3u | Std::Ua1) => false,
     }
 }
 
@@ -182,17 +254,30 @@ pub fn config(setup: &Setup) -> WriterConfig {
         (Version::V17, Std::A3a) => with_streams!(setup, V17, Pdfa3a),
         (Version::V17, Std::A3b) => with_streams!(setup, V17, Pdfa3b),
         (Version::V17, Std::A3u) => with_streams!(setup, V17, Pdfa3u),
+        (Version::V14, Std::Ua1) => ascii_or_not!(setup, V14, Pdfua1),
+        (Version::V15, Std::Ua1) => ascii_or_compact!(setup, V15, Pdfua1),
+        (Version::V16, Std::Ua1) => ascii_or_compact!(setup, V16, Pdfua1),
+        (Version::V17, Std::Ua1) => ascii_or_compact!(setup, V17, Pdfua1),
         (Version::V20, Std::None) => ascii_or_compact!(setup, V20, NoStandard),
         (Version::V20, Std::A4) => with_streams!(setup, V20, Pdfa4),
         (Version::V20, Std::A4e) => with_streams!(setup, V20, Pdfa4e),
         (Version::V20, Std::A4f) => with_streams!(setup, V20, Pdfa4f),
+        (Version::V20, Std::Ua2) => ascii_or_compact!(setup, V20, Pdfua2),
+        (Version::V20, Std::WtpdfAccessibility) => ascii_or_compact!(setup, V20, WtpdfAccessibility),
+        (Version::V20, Std::WtpdfReuse) => ascii_or_compact!(setup, V20, WtpdfReuse),
+        (Version::V20, Std::A4fUa2) => with_streams!(setup, V20, A4fUa2),
+        (Version::V20, Std::A4fWtpdfAccessibility) => with_streams!(setup, V20, A4fWtpdfAccessibility),
+        (Version::V17, Std::A3bUa1) => with_streams!(setup, V17, A3bUa1),
         // combinations that no profile can be (the strategy does not make them; `config` is
         // total for the value types)
-        (Version::V14, Std::A2a | Std::A2b | Std::A2u | Std::A3a | Std::A3b | Std::A3u | Std::A4 | Std::A4e | Std::A4f)
-        | (Version::V15 | Version::V16, Std::A3a | Std::A3b | Std::A3u | Std::A4 | Std::A4e | Std::A4f)
-        | (Version::V17, Std::A4 | Std::A4e | Std::A4f)
-        | (Version::V20, Std::A1a | Std::A1b | Std::A2a | Std::A2b | Std::A2u | Std::A3a | Std::A3b | Std::A3u) => {
-            panic!("no profile: {:?} with PDF/A-{:?}", setup.version, setup.standard)
+        (Version::V14, Std::A2a | Std::A2b | Std::A2u | Std::A3a | Std::A3b | Std::A3u | Std::A4 | Std::A4e | Std::A4f
+            | Std::Ua2 | Std::WtpdfAccessibility | Std::WtpdfReuse | Std::A4fUa2 | Std::A4fWtpdfAccessibility | Std::A3bUa1)
+        | (Version::V15 | Version::V16, Std::A3a | Std::A3b | Std::A3u | Std::A4 | Std::A4e | Std::A4f
+            | Std::Ua2 | Std::WtpdfAccessibility | Std::WtpdfReuse | Std::A4fUa2 | Std::A4fWtpdfAccessibility | Std::A3bUa1)
+        | (Version::V17, Std::A4 | Std::A4e | Std::A4f | Std::Ua2 | Std::WtpdfAccessibility | Std::WtpdfReuse
+            | Std::A4fUa2 | Std::A4fWtpdfAccessibility)
+        | (Version::V20, Std::A1a | Std::A1b | Std::A2a | Std::A2b | Std::A2u | Std::A3a | Std::A3b | Std::A3u | Std::Ua1 | Std::A3bUa1) => {
+            panic!("no profile: {:?} with {:?}", setup.version, setup.standard)
         }
     }
 }
