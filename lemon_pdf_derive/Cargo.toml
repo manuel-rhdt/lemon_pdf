@@ -1,6 +1,6 @@
 [package]
 name = "lemon_pdf_derive"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Manuel Reinhardt <manuel.rhdt@gmail.com>"]
 edition = "2021"
 description = "Derive macros for the lemon_pdf crate. Not meant to be used on its own."
