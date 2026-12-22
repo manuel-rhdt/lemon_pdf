@@ -89,8 +89,7 @@ and makes the profile of each case.
 languages, identifiers, source, relations, types, dates), the timestamps and programs of XMP, and
 properties of other schemas (`XmpSchema`). It writes them as XMP, with the identification of the
 standards of the profile, and derives the document information dictionary, so the two agree.
-Other entries of the dictionary are set with `set_custom_info(key, value)`, which refuses the keys that
-PDF defines.
+The dictionary has no custom entries: a custom property belongs in an `XmpSchema`.
 
 - A `Date` keeps the precision that it is given with (`"2020-06".parse()`), and days that the
   calendar does not have are refused. `dates` are about the work (its publication, say) and are only

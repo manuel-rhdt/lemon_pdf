@@ -178,7 +178,7 @@ fn an_ascii_only_file_has_only_ascii_bytes() {
         {
             let mut context = profile.build(&mut buffer);
             assert!(context.ascii_only() && !context.object_streams());
-            context.set_custom_info("Größe", "Grüße €").unwrap();
+            context.set_lang("Grüße €");
             context
                 .set_metadata("<?xpacket begin=\"\u{FEFF}\" id=\"x\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\">Grüße</x:xmpmeta>")
                 .unwrap();

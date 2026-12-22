@@ -272,9 +272,6 @@ pub struct DocumentContext<'a> {
     /// The root of the page tree. It is written when the document is finished, to the reference
     /// in the document catalog.
     page_tree: Pages,
-    /// The entries of the information dictionary that `set_custom_info` was given. The entries of the
-    /// metadata are added when the document is finished; the dictionary is not written if it is empty.
-    document_info: DocumentInfo,
     /// The typed metadata and its XMP packet, which is written when the document is finished.
     typed_metadata: Option<(crate::metadata::DocumentMetadata, String)>,
     dangling_references: HashSet<RawIndirectReference>,
@@ -303,7 +300,7 @@ impl<'a> std::fmt::Debug for DocumentContext<'a> {
             .field("crossref", &self.crossref)
             .field("document_catalog", &self.document_catalog)
             .field("page_tree", &self.page_tree)
-            .field("document_info", &self.document_info)
+            .field("typed_metadata", &self.typed_metadata)
             .finish()
     }
 }
@@ -316,7 +313,6 @@ impl<'a> DocumentContext<'a> {
             crossref: Default::default(),
             document_catalog: None,
             page_tree: Pages::new(),
-            document_info: Default::default(),
             typed_metadata: None,
             dangling_references: Default::default(),
             icc_profiles: Default::default(),
@@ -546,8 +542,10 @@ impl<'a> DocumentContext<'a> {
     /// the version and the standards allow (see `DocumentMetadata::to_info`).
     ///
     /// Both are written when the document is finished, and a second call replaces the metadata of
-    /// the first. Other entries of the dictionary are set with `set_custom_info`. The metadata cannot
-    /// be combined with a packet of `set_metadata` or `set_xmp`.
+    /// the first. The metadata cannot be combined with a packet of `set_metadata` or `set_xmp`.
+    ///
+    /// The dictionary has no custom entries: a custom property is an extension of the XMP packet
+    /// (`DocumentMetadata::extensions`).
     pub fn set_document_metadata(&mut self, metadata: &crate::metadata::DocumentMetadata) -> Result<(), Error> {
         let has_packet = self.document_catalog.as_ref().is_some_and(|catalog| catalog.metadata.is_some());
         if has_packet {
@@ -555,20 +553,6 @@ impl<'a> DocumentContext<'a> {
         }
         let xml = metadata.to_xml(self.standards)?;
         self.typed_metadata = Some((metadata.clone(), xml));
-        Ok(())
-    }
-
-    /// Sets an entry of the document information dictionary that PDF does not define, like
-    /// `Department`. A second value for a key replaces the first. The entry is only in the
-    /// dictionary: a custom property of the XMP packet is an extension of `DocumentMetadata`.
-    ///
-    /// The keys that PDF defines are refused: `Title`, `Author`, `Subject`, `Keywords`, `Creator`,
-    /// `Producer`, `CreationDate` and `ModDate` come from `set_document_metadata`, and `Trapped` is
-    /// not a text. PDF/A-4 has no information dictionary (ISO 19005-4, 6.1.3), so that it refuses
-    /// every key.
-    pub fn set_custom_info(&mut self, key: &str, value: &str) -> Result<(), Error> {
-        crate::metadata::check_custom_info(key, self.standards)?;
-        self.document_info.insert(key.to_owned(), TextString(value.to_owned()));
         Ok(())
     }
 
@@ -921,23 +905,16 @@ impl<'a> DocumentContext<'a> {
         self.write_object(catalog)
     }
 
-    fn write_document_info(&mut self) -> Result<IndirectReference<DocumentInfo>, Error> {
-        let doc_info = std::mem::take(&mut self.document_info);
-        self.write_object(doc_info)
-    }
     /// Finish the `Context` and flush all remaining writes.
     pub fn finish(mut self) -> Result<(), Error> {
         self.start_pdf()?;
+        let mut document_info = DocumentInfo::new();
         if let Some((metadata, xml)) = self.typed_metadata.take() {
-            self.document_info.extend(metadata.to_info(self.version, self.standards));
+            document_info = metadata.to_info(self.version, self.standards);
             self.write_metadata(&xml)?;
         }
         let document_catalog = self.write_document_catalog()?;
-        let document_info = if !self.document_info.is_empty() {
-            Some(self.write_document_info()?)
-        } else {
-            None
-        };
+        let document_info = if document_info.is_empty() { None } else { Some(self.write_object(document_info)?) };
 
         // the page tree is only written with the document catalog
         for dangling_ref in &self.dangling_references {

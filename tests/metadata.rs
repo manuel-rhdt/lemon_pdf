@@ -201,42 +201,6 @@ fn error(result: Result<Vec<u8>, Error>) -> MetadataError {
 }
 
 #[test]
-fn custom_entries_are_next_to_the_metadata() {
-    let bytes = write!(V17, NoStandard, |context| {
-        context.set_custom_info("Department", "Chemistry")?;
-        context.set_custom_info("Department", "Physics")?;
-        context.set_document_metadata(&DocumentMetadata { title: "T".into(), ..Default::default() })?;
-        context.set_custom_info("Größe / x", "ü")
-    });
-    let (info, xml) = read(&bytes.unwrap());
-    assert_eq!((info["Department"].as_str(), info["Title"].as_str(), info["Größe / x"].as_str()), ("Physics", "T", "ü"));
-    assert_eq!(info.len(), 3);
-    assert!(!xml.contains("Physics"));
-    // PDF 2.0 still has a dictionary
-    let (info, _) = read(&write!(V20, NoStandard, |context| {
-        context.set_custom_info("Department", "Physics")?;
-        context.set_document_metadata(&full())
-    })
-    .unwrap());
-    assert_eq!(info.keys().collect::<Vec<_>>(), ["CreationDate", "Department", "ModDate"]);
-}
-
-#[test]
-fn standard_entries_are_not_custom() {
-    for key in ["Title", "Author", "Subject", "Keywords", "Creator", "Producer", "CreationDate", "ModDate", "Trapped", "", "a\0"] {
-        let mut bytes = Vec::new();
-        let mut context = OutputProfile::<V17>::new().build(&mut bytes);
-        // the call fails, not `finish`
-        let result = context.set_custom_info(key, "x");
-        assert_eq!(error(result.map(|()| vec![])), MetadataError::InvalidInfoKey(key.into()));
-        context.finish().unwrap();
-        assert!(!String::from_utf8_lossy(&bytes).contains("/Info"), "{key}");
-    }
-    let pdfa4 = write!(V20, Pdfa4, |context| context.set_custom_info("Department", "Physics"));
-    assert_eq!(error(pdfa4), MetadataError::NoInfoDictionary);
-}
-
-#[test]
 #[allow(deprecated)]
 fn a_packet_of_the_caller_and_typed_metadata_exclude_each_other() {
     use lemon_pdf::xmp::XmpMetadata;
