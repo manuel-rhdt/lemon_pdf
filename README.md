@@ -102,11 +102,9 @@ The dictionary has no custom entries: a custom property belongs in an `XmpSchema
   RELAX NG file that PDF/A-4 recommends is not written. Values can be lists, localized texts and
   structures (`XmpStruct`), but not have qualifiers.
 
-For a scientific article, `DocumentMetadata::article` has what publishers write: the DOI, the journal,
-volume, issue and pages (PRISM), the version of the article, like an accepted manuscript (NISO JAV), and
-the licences (NISO ALI). An `Author` can have an ORCID iD, which is written as Springer Nature does, because
-XMP has no property for it. DOIs, ISSNs and ORCID iDs are checked. Affiliations and funding have no
-vocabulary that is in common use in PDF: they can be written as an `XmpSchema` with structures.
+The crate has the properties that XMP itself defines. Other vocabularies are the caller's: the example
+`metadata.rs` writes the journal, the version and the licence of a scientific article and the ORCID iD
+of an author, in the namespaces that publishers use.
 
 `set_metadata` writes an XMP packet of the caller instead, and cannot be combined with this. The older
 `set_xmp` is deprecated; `DocumentMetadata::try_from(&xmp_metadata)?` converts its argument.

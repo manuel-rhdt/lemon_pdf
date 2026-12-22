@@ -32,7 +32,6 @@ use std::str::FromStr;
 use crate::conformance::{PdfAPart, Standards};
 use crate::document::{DocumentInfo, Version};
 use crate::object::TextString;
-use crate::article::{self, Article};
 use crate::xmp::{escape, xml_text, Packet, TypeDescription, XmpMetadata};
 
 /// The metadata of a document. What is empty or `None` is not written.
@@ -49,8 +48,8 @@ pub struct DocumentMetadata {
     pub description: LocalizedText,
     /// `dc:rights`.
     pub rights: LocalizedText,
-    /// `dc:creator`, in the order of the authors, and their ORCID iDs.
-    pub authors: Vec<Author>,
+    /// `dc:creator`, in the order of the authors.
+    pub authors: Vec<String>,
     /// `dc:contributor`.
     pub contributors: Vec<String>,
     /// `dc:publisher`.
@@ -83,47 +82,8 @@ pub struct DocumentMetadata {
     pub creator_tool: Option<String>,
     /// `pdf:Producer`: the program that wrote the PDF.
     pub producer: Option<String>,
-    /// The publication, if the document is a scientific article.
-    pub article: Option<Article>,
     /// Properties that are not among the fields above.
     pub extensions: Vec<XmpSchema>,
-}
-
-/// An author of the document.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Author {
-    /// The name, as it is shown.
-    pub name: String,
-    /// The ORCID iD, like `0000-0002-1825-0097`, alone or as a URL.
-    ///
-    /// XMP has no property for it. It is written as Springer Nature does: `sn:authorInfo`, a list of
-    /// the names and iDs of the authors that have one.
-    pub orcid: Option<String>,
-}
-
-impl Author {
-    /// An author without an ORCID iD.
-    pub fn new(name: impl Into<String>) -> Self {
-        Author { name: name.into(), orcid: None }
-    }
-
-    /// Sets the ORCID iD.
-    pub fn with_orcid(mut self, orcid: impl Into<String>) -> Self {
-        self.orcid = Some(orcid.into());
-        self
-    }
-}
-
-impl From<&str> for Author {
-    fn from(name: &str) -> Self {
-        Author::new(name)
-    }
-}
-
-impl From<String> for Author {
-    fn from(name: String) -> Self {
-        Author::new(name)
-    }
 }
 
 /// A text in one or more languages (a language alternative of XMP).
@@ -658,9 +618,6 @@ pub enum MetadataError {
     /// A list, a structure or a localized text is empty, or a list has items of several types, lists
     /// or localized texts.
     InvalidValue,
-    /// The identifier (a DOI, an ISSN or an ORCID iD) is not written as it should be, or its check
-    /// digit is wrong.
-    InvalidIdentifier(&'static str, String),
     /// The document has both an XMP packet of the caller and typed metadata.
     TwoPackets,
 }
@@ -681,7 +638,6 @@ impl fmt::Display for MetadataError {
             MetadataError::InvalidValue => {
                 write!(f, "an XMP value cannot be empty, and the items of a list have to be of one type that is not a list")
             }
-            MetadataError::InvalidIdentifier(kind, text) => write!(f, "{text:?} is not a valid {kind}"),
             MetadataError::TwoPackets => {
                 write!(f, "a document has either set_document_metadata or set_metadata/set_xmp, not both")
             }
@@ -784,7 +740,7 @@ impl DocumentMetadata {
         for language in &self.languages {
             check_language(language)?;
         }
-        packet.array("dc:creator", "Seq", self.author_names());
+        packet.array("dc:creator", "Seq", &self.authors);
         for (tag, items) in [
             ("dc:contributor", &self.contributors),
             ("dc:publisher", &self.publishers),
@@ -797,7 +753,7 @@ impl DocumentMetadata {
         }
         packet.array("dc:date", "Seq", self.dates.iter().map(Date::to_string));
         let texts = [
-            ("dc:identifier", self.primary_identifier.clone().or_else(|| Some(format!("doi:{}", self.article.as_ref()?.doi.as_ref()?)))),
+            ("dc:identifier", self.primary_identifier.clone()),
             ("dc:source", self.source.clone()),
             ("pdf:Keywords", joined(&self.keywords)),
             ("pdf:Producer", self.producer.clone()),
@@ -819,43 +775,10 @@ impl DocumentMetadata {
         Ok(packet.finish(standards))
     }
 
-    fn author_names(&self) -> Vec<String> {
-        self.authors.iter().map(|author| author.name.clone()).collect()
-    }
-
-    /// The extensions of the caller, with the properties of the article and the ORCID iDs.
-    fn all_extensions(&self) -> Result<Vec<XmpSchema>, MetadataError> {
-        const SN: &str = "http://springernature.com/ns/xmpExtensions/2.0/";
-        const SN_AUTHOR: &str = "http://springernature.com/ns/xmpExtensions/2.0/authorInfo/";
-        let mut own = self.article.as_ref().map(Article::schemas).transpose()?.unwrap_or_default();
-        let mut authors = vec![];
-        for author in &self.authors {
-            if let Some(orcid) = &author.orcid {
-                authors.push(XmpValue::Struct(
-                    XmpStruct::new("AuthorInformation", SN_AUTHOR, "author", "Name and ORCID iD of an author")
-                        .with("name", XmpValue::Text(author.name.clone()), "Name of the author")
-                        .with("orcid", XmpValue::Uri(article::orcid_url(orcid)?), "ORCID iD of the author"),
-                ));
-            }
-        }
-        if !authors.is_empty() {
-            own.push(XmpSchema::new(SN, "sn", "Springer Nature XMP extensions").with("authorInfo", XmpValue::Bag(authors), "Authors with an ORCID iD"));
-        }
-        // the caller can have more properties of the same schemas
-        let mut extensions = self.extensions.clone();
-        for schema in own {
-            match extensions.iter_mut().find(|other| other.namespace == schema.namespace && other.prefix == schema.prefix) {
-                Some(other) => other.properties.extend(schema.properties),
-                None => extensions.push(schema),
-            }
-        }
-        Ok(extensions)
-    }
-
     fn write_extensions(&self, packet: &mut Packet, standards: Standards) -> Result<(), MetadataError> {
         let part = standards.pdfa.map(|level| level.part());
         let described = part.is_some_and(|part| !part.is_pdf2());
-        let extensions = self.all_extensions()?;
+        let extensions = &self.extensions;
         let mut namespaces = Namespaces::default();
         for (index, schema) in extensions.iter().enumerate() {
             let XmpSchema { namespace, prefix, .. } = schema;
@@ -924,7 +847,7 @@ impl DocumentMetadata {
         // PDF/A-1 compares `Author` with the only item of `dc:creator` (ISO 19005-1, 6.7.3), so
         // that several authors have no equivalent in the dictionary
         let part1 = standards.pdfa.is_some_and(|level| level.part() == PdfAPart::Part1);
-        let authors = joined(&self.author_names()).filter(|_| !part1 || self.authors.len() == 1);
+        let authors = joined(&self.authors).filter(|_| !part1 || self.authors.len() == 1);
         // it compares the dates too, as points in time
         let date = |date: &Option<Date>| date.as_ref().filter(|date| !part1 || date.is_exact_in_pdf()).map(Date::to_pdf_date);
         [
@@ -957,7 +880,7 @@ impl TryFrom<&XmpMetadata> for DocumentMetadata {
         Ok(DocumentMetadata {
             title: metadata.title.clone().map(LocalizedText::new).unwrap_or_default(),
             description: metadata.description.clone().map(LocalizedText::new).unwrap_or_default(),
-            authors: metadata.authors.iter().cloned().map(Author::new).collect(),
+            authors: metadata.authors.clone(),
             keywords: keywords.split(separator).map(str::trim).filter(|keyword| !keyword.is_empty()).map(str::to_owned).collect(),
             languages: metadata.language.iter().cloned().collect(),
             creation_date: date(&metadata.create_date)?,

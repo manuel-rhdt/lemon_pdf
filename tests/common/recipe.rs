@@ -17,8 +17,7 @@ use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
 use lemon_pdf::page_labels::{PageLabel, PageLabelStyle};
 use lemon_pdf::pagetree::Page;
 use lemon_pdf::viewer_preferences::{Duplex, PrintScaling, ViewerPreferences};
-use lemon_pdf::article::{Article, ArticleVersion};
-use lemon_pdf::metadata::{Author, Date, DocumentMetadata, Identifier, LocalizedText, XmpSchema, XmpStruct, XmpValue};
+use lemon_pdf::metadata::{Date, DocumentMetadata, Identifier, LocalizedText, XmpSchema, XmpStruct, XmpValue};
 use lemon_pdf::{DocumentContext, Pt};
 use proptest::prelude::*;
 
@@ -191,7 +190,7 @@ fn document_metadata(meta: &Meta, pdfa1: bool) -> DocumentMetadata {
     let mut metadata = DocumentMetadata {
         title: meta.title.clone().map(LocalizedText::new).unwrap_or_default(),
         languages: meta.language.iter().cloned().collect(),
-        authors: meta.authors.iter().cloned().map(Author::new).collect(),
+        authors: meta.authors.clone(),
         description: meta.description.clone().map(LocalizedText::new).unwrap_or_default(),
         keywords: meta.keywords.clone(),
         creator_tool: meta.creator_tool.clone(),
@@ -216,29 +215,6 @@ fn document_metadata(meta: &Meta, pdfa1: bool) -> DocumentMetadata {
     metadata.types = texts.clone();
     metadata.dates = dates.clone();
     metadata.metadata_date = Some(dates[0].clone());
-    if let Some(author) = metadata.authors.first_mut() {
-        author.orcid = Some("0000-0002-1825-0097".to_owned());
-    }
-    let some = || Some(text.clone());
-    metadata.article = Some(Article {
-        doi: Some("10.1234/a<b>".to_owned()),
-        url: None,
-        subtitle: some(),
-        publication_name: some(),
-        publication_type: Some("journal".to_owned()),
-        issn: Some("0031-899X".to_owned()),
-        eissn: Some("2041-1723".to_owned()),
-        isbn: some(),
-        volume: some(),
-        issue: some(),
-        first_page: some(),
-        last_page: some(),
-        page_range: None,
-        cover_date: Some(dates[0].clone()),
-        cover_display_date: some(),
-        version: Some(ArticleVersion::AcceptedManuscript),
-        licenses: vec!["https://example.com/1".to_owned(), "https://example.com/2".to_owned()],
-    });
     // a structure in a structure, with fields in two namespaces, and one that lacks a field
     let funder = XmpStruct::new("Funder", "https://example.com/ns/funder/", "funder", "A funder")
         .with("name", XmpValue::Localized(localized.clone()), "The name")

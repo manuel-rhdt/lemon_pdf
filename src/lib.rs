@@ -19,7 +19,6 @@ extern crate derive_more;
 
 pub mod annotation;
 pub mod array;
-pub mod article;
 pub mod color_space;
 pub mod conformance;
 pub mod content;

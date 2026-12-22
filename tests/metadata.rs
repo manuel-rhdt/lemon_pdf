@@ -3,9 +3,8 @@
 
 use lemon_pdf::conformance::standard::{Pdfa1b, Pdfa2b, Pdfa3b, Pdfa4, Pdfua2};
 use lemon_pdf::conformance::{NoStandard, OutputProfile, V14, V17, V20};
-use lemon_pdf::article::{Article, ArticleVersion};
 use lemon_pdf::metadata::{
-    Author, DocumentMetadata, Identifier, LocalizedText, MetadataError, XmpCategory, XmpProperty, XmpSchema, XmpStruct, XmpValue,
+    DocumentMetadata, Identifier, LocalizedText, MetadataError, XmpCategory, XmpProperty, XmpSchema, XmpStruct, XmpValue,
 };
 use lemon_pdf::DocumentContext;
 use std::collections::BTreeMap;
@@ -85,7 +84,6 @@ fn full() -> DocumentMetadata {
         metadata_date: Some("2024-03-07T00:00Z".parse().unwrap()),
         creator_tool: Some("Editor".into()),
         producer: Some("lemon_pdf".into()),
-        article: None,
         extensions: vec![],
     }
 }
@@ -318,89 +316,30 @@ fn bad_metadata_is_refused() {
     assert_eq!(error(old), MetadataError::UnsupportedProperty("xmp:Rating".into()));
 }
 
-const PRISM: &str = "http://prismstandard.org/namespaces/basic/3.0/";
-const ALI: &str = "http://www.niso.org/schemas/ali/1.0/";
-const SN: &str = "http://springernature.com/ns/xmpExtensions/2.0/";
-const SN_AUTHOR: &str = "http://springernature.com/ns/xmpExtensions/2.0/authorInfo/";
 const PDFA_TYPE: &str = "http://www.aiim.org/pdfa/ns/type#";
 const PDFA_FIELD: &str = "http://www.aiim.org/pdfa/ns/field#";
 
-fn article() -> DocumentMetadata {
-    DocumentMetadata {
-        authors: vec![Author::new("Josiah Carberry").with_orcid("0000-0002-1825-0097"), "Ann Example".into()],
-        article: Some(Article {
-            doi: Some("10.1234/example.5".into()),
-            publication_name: Some("Journal of Examples".into()),
-            issn: Some("0031-899X".into()),
-            first_page: Some("12".into()),
-            last_page: Some("19".into()),
-            cover_date: Some("2020-06".parse().unwrap()),
-            version: Some(ArticleVersion::AcceptedManuscript),
-            licenses: vec!["https://example.com/l".into()],
-            ..Default::default()
-        }),
-        ..Default::default()
-    }
-}
-
 #[test]
-fn an_article_has_the_properties_of_publishers() {
-    let (info, xml) = read(&write!(V17, Pdfa3b, |context| context.set_document_metadata(&article())).unwrap());
-    for (name, text) in [
-        ("doi", "10.1234/example.5"),
-        ("url", "https://doi.org/10.1234/example.5"),
-        ("publicationName", "Journal of Examples"),
-        ("issn", "0031-899X"),
-        ("startingPage", "12"),
-        ("endingPage", "19"),
-        ("pageRange", "12-19"),
-        ("coverDate", "2020-06"),
-    ] {
-        assert_eq!(property(&xml, PRISM, name), Some((String::new(), vec![text.to_owned()])), "{name}");
-    }
-    assert_eq!(property(&xml, PRISM, "volume"), None);
-    assert_eq!(property(&xml, "http://www.niso.org/schemas/jav/1.0/", "journal_article_version").unwrap().1, ["AM"]);
-    assert_eq!(property(&xml, DC, "identifier").unwrap().1, ["doi:10.1234/example.5"]);
-    // the names stay a plain list; only the author with an iD is in the other one
-    assert_eq!(property(&xml, DC, "creator").unwrap().1, ["Josiah Carberry", "Ann Example"]);
-    assert_eq!(info["Author"], "Josiah Carberry, Ann Example");
+fn structures_are_written_and_described() {
+    const FUNDER: &str = "https://example.com/ns/funder/";
+    let funder = XmpStruct::new("Funder", FUNDER, "funder", "A <funder>").with("name", XmpValue::Text("A & B".into()), "The name");
+    let grant = |number| XmpStruct::new("Grant", EXAMPLE, "ex", "A grant").with("number", XmpValue::Integer(number), "The number");
+    let grants = vec![XmpValue::Struct(grant(1)), XmpValue::Struct(grant(2).with("funder", XmpValue::Struct(funder), "Who pays"))];
+    let schema = XmpSchema::new(EXAMPLE, "ex", "Funding").with("grants", XmpValue::Seq(grants), "The grants");
+    let metadata = DocumentMetadata { extensions: vec![schema], ..Default::default() };
+    let (_, xml) = read(&write!(V17, Pdfa3b, |context| context.set_document_metadata(&metadata)).unwrap());
     let document = roxmltree::Document::parse(&xml).unwrap();
     let find = |namespace: &str, name: &str| document.descendants().filter(|node| node.has_tag_name((namespace, name))).collect::<Vec<_>>();
-    assert_eq!(find(SN, "authorInfo").len(), 1);
-    assert_eq!(find(SN_AUTHOR, "name").iter().map(|node| node.text().unwrap()).collect::<Vec<_>>(), ["Josiah Carberry"]);
-    assert_eq!(find(SN_AUTHOR, "orcid")[0].text(), Some("https://orcid.org/0000-0002-1825-0097"));
-    assert_eq!(find(ALI, "uri")[0].text(), Some("https://example.com/l"));
-    assert!(find(ALI, "uri")[0].ancestors().any(|node| node.has_tag_name((ALI, "license_ref"))));
-    // the types of both structures are described for PDF/A
-    let types: Vec<_> = find(PDFA_TYPE, "type").iter().map(|node| node.text().unwrap()).collect();
-    assert_eq!(types, ["LicenseRef", "AuthorInformation"]);
-    assert_eq!(find(PDFA_FIELD, "name").iter().map(|node| node.text().unwrap()).collect::<Vec<_>>(), ["uri", "name", "orcid"]);
-
-    // an identifier of the caller is kept, and so are more properties of PRISM
-    let metadata = DocumentMetadata {
-        primary_identifier: Some("urn:x".into()),
-        extensions: vec![XmpSchema::new(PRISM, "prism", "PRISM").with("section", XmpValue::Text("Letters".into()), "Section")],
-        ..article()
-    };
-    let (_, xml) = read(&write!(V17, Pdfa3b, |context| context.set_document_metadata(&metadata)).unwrap());
-    assert_eq!(property(&xml, DC, "identifier").unwrap().1, ["urn:x"]);
-    assert_eq!(property(&xml, PRISM, "section").unwrap().1, ["Letters"]);
-    assert_eq!(property(&xml, PRISM, "doi").unwrap().1, ["10.1234/example.5"]);
-}
-
-#[test]
-fn bad_articles_are_refused() {
-    let refused = |metadata: DocumentMetadata| error(write!(V17, NoStandard, |context| context.set_document_metadata(&metadata)));
-    let with = |article: Article| refused(DocumentMetadata { article: Some(article), ..Default::default() });
-    let doi = "https://doi.org/10.1234/x";
-    assert_eq!(with(Article { doi: Some(doi.into()), ..Default::default() }), MetadataError::InvalidIdentifier("DOI", doi.into()));
-    let issn = "0031-8999";
-    assert_eq!(with(Article { eissn: Some(issn.into()), ..Default::default() }), MetadataError::InvalidIdentifier("ISSN", issn.into()));
-    let authors = vec![Author::new("A").with_orcid("0000-0002-1825-0098")];
-    assert!(matches!(refused(DocumentMetadata { authors, ..Default::default() }), MetadataError::InvalidIdentifier("ORCID iD", _)));
-    // the caller cannot say something else about a property that the article has
-    let extensions = vec![XmpSchema::new(PRISM, "prism", "").with("doi", XmpValue::Text("10.1/y".into()), "")];
-    assert_eq!(refused(DocumentMetadata { extensions, ..article() }), MetadataError::Duplicate("prism:doi".into()));
+    let texts = |namespace: &str, name: &str| find(namespace, name).iter().map(|node| node.text().unwrap()).collect::<Vec<_>>();
+    assert_eq!(texts(EXAMPLE, "number"), ["1", "2"]);
+    assert_eq!(texts(FUNDER, "name"), ["A & B"]);
+    let parents: Vec<_> = find(FUNDER, "name")[0].ancestors().skip(1).take(4).map(|node| node.tag_name().name()).collect();
+    assert_eq!(parents, ["funder", "li", "Seq", "grants"]);
+    // the type has the fields of both grants
+    assert_eq!(texts(PDFA_PROPERTY, "valueType"), ["seq Grant"]);
+    assert_eq!(texts(PDFA_TYPE, "type"), ["Grant", "Funder"]);
+    assert_eq!(texts(PDFA_FIELD, "name"), ["number", "funder", "name"]);
+    assert_eq!(texts(PDFA_FIELD, "valueType"), ["Integer", "Funder", "Text"]);
 }
 
 #[test]
