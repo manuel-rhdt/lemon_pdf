@@ -2,6 +2,10 @@
 //! standards that the file claims: PDF/A (`pdfaid`, ISO 19005), PDF/UA (`pdfuaid`, ISO 14289) and
 //! WTPDF (`pdfd`, a PDF Declaration of the PDF Association).
 //!
+//! This is the older, smaller model of the metadata: see `metadata::DocumentMetadata` for the one
+//! that also has the rest of Dublin Core and other schemas, and that keeps the document information
+//! dictionary the same.
+//!
 //! `DocumentContext::set_xmp` writes the packet with the standards that the context was given by
 //! `DocumentContext::new`, so the claims that the file makes are the ones that the writer kept to.
 //! `set_metadata` takes a packet that the caller made.
@@ -13,9 +17,7 @@ use crate::conformance::{PdfAConformance, PdfALevel, Standards};
 /// The properties of the metadata. Every one is optional; the dates are as XMP writes them
 /// (ISO 8601, like `2024-03-05T14:30:07Z`).
 ///
-/// These are the properties that the crate writes; a packet with other schemas (scholarly
-/// metadata, provenance or a PDF Declaration of another standard, say) is the caller's, through
-/// `DocumentContext::set_metadata`.
+/// `metadata::DocumentMetadata` has more properties, and is made from this with `try_from`.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct XmpMetadata {
     /// `dc:title`.
@@ -46,38 +48,134 @@ impl XmpMetadata {
     /// it claims that too (ISO 19005-2, 6.6.2.3: a schema that is not predefined has to be
     /// described).
     pub fn to_xml(&self, standards: Standards) -> String {
-        let mut properties = String::new();
-        let alt = |tag: &str, text: &str| {
-            format!("   <{tag}><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></{tag}>\n", escape(text))
+        let mut packet = Packet::default();
+        let localized = |packet: &mut Packet, tag: &str, text: &Option<String>| {
+            if let Some(text) = text {
+                packet.localized(tag, &[("x-default", text)]);
+            }
         };
-        if let Some(title) = &self.title {
-            properties += &alt("dc:title", title);
+        let text = |packet: &mut Packet, tag: &str, text: &Option<String>| {
+            if let Some(text) = text {
+                packet.text(tag, text);
+            }
+        };
+        localized(&mut packet, "dc:title", &self.title);
+        packet.array("dc:language", "Bag", &self.language);
+        packet.array("dc:creator", "Seq", &self.authors);
+        localized(&mut packet, "dc:description", &self.description);
+        text(&mut packet, "pdf:Keywords", &self.keywords);
+        text(&mut packet, "xmp:CreatorTool", &self.creator_tool);
+        text(&mut packet, "xmp:CreateDate", &self.create_date);
+        text(&mut packet, "xmp:ModifyDate", &self.modify_date);
+        text(&mut packet, "pdf:Producer", &self.producer);
+        packet.finish(standards)
+    }
+}
+
+/// An XMP packet that is being written: the properties of the one `rdf:Description`, and what they
+/// need. The tags, prefixes and namespaces are the caller's to check; the texts are escaped here.
+#[derive(Debug, Default)]
+pub(crate) struct Packet {
+    properties: String,
+    /// The declarations of the namespaces that not every packet has.
+    namespaces: String,
+    /// The descriptions of schemas for PDF/A (the items of `pdfaExtension:schemas`).
+    schemas: String,
+}
+
+impl Packet {
+    /// Declares a namespace that is not `dc`, `pdf`, `xmp` or one of the standards.
+    pub fn namespace(&mut self, prefix: &str, uri: &str) {
+        let _ = write!(self.namespaces, "\n    xmlns:{prefix}=\"{}\"", escape(uri));
+    }
+
+    /// A simple property.
+    pub fn text(&mut self, tag: &str, text: &str) {
+        let _ = writeln!(self.properties, "   <{tag}>{}</{tag}>", escape(text));
+    }
+
+    /// An array (`kind` is `Bag` or `Seq`), unless it is empty.
+    pub fn array<T: AsRef<str>>(&mut self, tag: &str, kind: &str, items: impl IntoIterator<Item = T>) {
+        let items: String = items.into_iter().map(|item| format!("<rdf:li>{}</rdf:li>", escape(item.as_ref()))).collect();
+        if !items.is_empty() {
+            let _ = writeln!(self.properties, "   <{tag}><rdf:{kind}>{items}</rdf:{kind}></{tag}>");
         }
-        if let Some(language) = &self.language {
-            let _ = writeln!(properties, "   <dc:language><rdf:Bag><rdf:li>{}</rdf:li></rdf:Bag></dc:language>", escape(language));
+    }
+
+    /// A language alternative of languages and texts, unless it is empty.
+    pub fn localized(&mut self, tag: &str, items: &[(&str, &str)]) {
+        let items: String =
+            items.iter().map(|(language, text)| format!("<rdf:li xml:lang=\"{language}\">{}</rdf:li>", escape(text))).collect();
+        if !items.is_empty() {
+            let _ = writeln!(self.properties, "   <{tag}><rdf:Alt>{items}</rdf:Alt></{tag}>");
         }
-        if !self.authors.is_empty() {
-            let authors: String = self.authors.iter().map(|author| format!("<rdf:li>{}</rdf:li>", escape(author))).collect();
-            let _ = writeln!(properties, "   <dc:creator><rdf:Seq>{authors}</rdf:Seq></dc:creator>");
+    }
+
+    /// `xmp:Identifier`, of values and schemes (the qualifier `xmpidq:Scheme`).
+    pub fn identifiers<'a>(&mut self, items: impl Iterator<Item = (&'a str, Option<&'a str>)>) {
+        let items: String = items
+            .map(|(value, scheme)| match scheme {
+                None => format!("<rdf:li>{}</rdf:li>", escape(value)),
+                Some(scheme) => format!(
+                    "<rdf:li rdf:parseType=\"Resource\"><rdf:value>{}</rdf:value><xmpidq:Scheme>{}</xmpidq:Scheme></rdf:li>",
+                    escape(value),
+                    escape(scheme)
+                ),
+            })
+            .collect();
+        if !items.is_empty() {
+            let _ = writeln!(self.properties, "   <xmp:Identifier><rdf:Bag>{items}</rdf:Bag></xmp:Identifier>");
         }
-        if let Some(description) = &self.description {
-            properties += &alt("dc:description", description);
+    }
+
+    /// Describes a schema that PDF/A does not predefine (ISO 19005-2, 6.6.2.3.3). A property is its
+    /// name, type, category and description.
+    pub fn describe_schema(&mut self, schema: &str, uri: &str, prefix: &str, properties: &[[String; 4]]) {
+        let _ = write!(
+            self.schemas,
+            "     <rdf:li rdf:parseType=\"Resource\">
+      <pdfaSchema:schema>{}</pdfaSchema:schema>
+      <pdfaSchema:namespaceURI>{}</pdfaSchema:namespaceURI>
+      <pdfaSchema:prefix>{prefix}</pdfaSchema:prefix>
+      <pdfaSchema:property>
+       <rdf:Seq>
+",
+            escape(schema),
+            escape(uri)
+        );
+        for [name, value_type, category, description] in properties {
+            let _ = write!(
+                self.schemas,
+                "        <rdf:li rdf:parseType=\"Resource\">
+         <pdfaProperty:name>{name}</pdfaProperty:name>
+         <pdfaProperty:valueType>{value_type}</pdfaProperty:valueType>
+         <pdfaProperty:category>{category}</pdfaProperty:category>
+         <pdfaProperty:description>{}</pdfaProperty:description>
+        </rdf:li>
+",
+                escape(description)
+            );
         }
-        if let Some(keywords) = &self.keywords {
-            let _ = writeln!(properties, "   <pdf:Keywords>{}</pdf:Keywords>", escape(keywords));
+        self.schemas += "       </rdf:Seq>\n      </pdfaSchema:property>\n     </rdf:li>\n";
+    }
+
+    /// The packet, with the identification of `standards`.
+    pub fn finish(mut self, standards: Standards) -> String {
+        if standards.pdfa.is_some() && standards.pdfua.is_some() {
+            let property = |name: &str, description: &str| {
+                [name.to_owned(), "Integer".to_owned(), "internal".to_owned(), description.to_owned()]
+            };
+            self.describe_schema(
+                "PDF/UA identification schema",
+                "http://www.aiim.org/pdfua/ns/id/",
+                "pdfuaid",
+                &[
+                    property("part", "Indicates, which part of ISO 14289 standard is followed"),
+                    property("rev", "Revision of ISO 14289 standard"),
+                ],
+            );
         }
-        if let Some(tool) = &self.creator_tool {
-            let _ = writeln!(properties, "   <xmp:CreatorTool>{}</xmp:CreatorTool>", escape(tool));
-        }
-        if let Some(date) = &self.create_date {
-            let _ = writeln!(properties, "   <xmp:CreateDate>{}</xmp:CreateDate>", escape(date));
-        }
-        if let Some(date) = &self.modify_date {
-            let _ = writeln!(properties, "   <xmp:ModifyDate>{}</xmp:ModifyDate>", escape(date));
-        }
-        if let Some(producer) = &self.producer {
-            let _ = writeln!(properties, "   <pdf:Producer>{}</pdf:Producer>", escape(producer));
-        }
+        let Packet { mut properties, namespaces, schemas } = self;
         if let Some(part) = standards.pdfua {
             let _ = writeln!(properties, "   <pdfuaid:part>{}</pdfuaid:part>", part.number());
             if let Some(revision) = part.revision() {
@@ -106,8 +204,11 @@ impl XmpMetadata {
                 identification.push_str(&format!("   <pdfaid:conformance>{conformance}</pdfaid:conformance>\n"));
             }
             properties.push_str(&identification);
-            if standards.pdfua.is_some() {
-                properties += PDFUA_EXTENSION_SCHEMA;
+            if !schemas.is_empty() {
+                let _ = write!(
+                    properties,
+                    "   <pdfaExtension:schemas>\n    <rdf:Bag>\n{schemas}    </rdf:Bag>\n   </pdfaExtension:schemas>\n"
+                );
             }
         }
         if let Some(level) = standards.wtpdf {
@@ -127,7 +228,7 @@ impl XmpMetadata {
     xmlns:dc=\"http://purl.org/dc/elements/1.1/\"
     xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\"
     xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"
-    xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\"{pdfa_namespaces}{pdfd_namespace}>
+    xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\"{pdfa_namespaces}{pdfd_namespace}{namespaces}>
 {properties}  </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>
@@ -136,50 +237,27 @@ impl XmpMetadata {
     }
 }
 
-/// Escapes text for XML 1.0. The characters that XML cannot have (most controls) are dropped.
+/// The text without the characters that XML 1.0 cannot have (most controls).
+pub(crate) fn xml_text(text: &str) -> String {
+    text.chars().filter(|&c| matches!(c, '\t' | '\n' | '\r') || (c as u32 >= 0x20 && !matches!(c as u32, 0xFFFE | 0xFFFF))).collect()
+}
+
+/// Escapes text for XML 1.0, without the characters that XML cannot have. A carriage return is a
+/// reference, because XML reads it as a line feed otherwise.
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
+    for c in xml_text(text).chars() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            '\t' | '\n' | '\r' => out.push(c),
-            c if (c as u32) < 0x20 || matches!(c as u32, 0xFFFE | 0xFFFF) => {}
+            '\r' => out.push_str("&#xD;"),
             c => out.push(c),
         }
     }
     out
 }
-
-/// The declaration of the schema of `pdfuaid` for the XMP of a PDF/A file (ISO 19005-2, 6.6.2.3).
-const PDFUA_EXTENSION_SCHEMA: &str = "   <pdfaExtension:schemas>
-    <rdf:Bag>
-     <rdf:li rdf:parseType=\"Resource\">
-      <pdfaSchema:schema>PDF/UA identification schema</pdfaSchema:schema>
-      <pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>
-      <pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>
-      <pdfaSchema:property>
-       <rdf:Seq>
-        <rdf:li rdf:parseType=\"Resource\">
-         <pdfaProperty:name>part</pdfaProperty:name>
-         <pdfaProperty:valueType>Integer</pdfaProperty:valueType>
-         <pdfaProperty:category>internal</pdfaProperty:category>
-         <pdfaProperty:description>Indicates, which part of ISO 14289 standard is followed</pdfaProperty:description>
-        </rdf:li>
-        <rdf:li rdf:parseType=\"Resource\">
-         <pdfaProperty:name>rev</pdfaProperty:name>
-         <pdfaProperty:valueType>Integer</pdfaProperty:valueType>
-         <pdfaProperty:category>internal</pdfaProperty:category>
-         <pdfaProperty:description>Revision of ISO 14289 standard</pdfaProperty:description>
-        </rdf:li>
-       </rdf:Seq>
-      </pdfaSchema:property>
-     </rdf:li>
-    </rdf:Bag>
-   </pdfaExtension:schemas>
-";
 
 /// The namespace of PDF Declarations, on top of the others, for a file that has one.
 const PDFD_NAMESPACE: &str = "

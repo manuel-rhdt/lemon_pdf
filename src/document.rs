@@ -272,9 +272,12 @@ pub struct DocumentContext<'a> {
     /// The root of the page tree. It is written when the document is finished, to the reference
     /// in the document catalog.
     page_tree: Pages,
-    /// If this hash map is not empty, a document information dictionary with the corresponding
-    /// entries will be created.
+    /// If this map is not empty, a document information dictionary with its entries is written.
+    /// `set_document_metadata` adds the entries that say the same as the metadata when the document
+    /// is finished; an entry here that says something else is an error then.
     pub document_info: DocumentInfo,
+    /// The typed metadata and its XMP packet, which is written when the document is finished.
+    typed_metadata: Option<(crate::metadata::DocumentMetadata, String)>,
     dangling_references: HashSet<RawIndirectReference>,
     /// The ICC profiles that were written, by the key that `icc_color_space` was given.
     icc_profiles: std::collections::HashMap<String, IndirectReference<Stream<IccProfileDict>>>,
@@ -315,6 +318,7 @@ impl<'a> DocumentContext<'a> {
             document_catalog: None,
             page_tree: Pages::new(),
             document_info: Default::default(),
+            typed_metadata: None,
             dangling_references: Default::default(),
             icc_profiles: Default::default(),
             header_written: false,
@@ -507,7 +511,18 @@ impl<'a> DocumentContext<'a> {
     /// Sets the metadata of the document (`/Metadata` of the catalog, ISO 32000-1, 14.3.2) to
     /// the XMP packet `xmp`. The stream is not compressed, so that tools that do not parse PDF can
     /// find the metadata (as XMP recommends).
+    ///
+    /// The packet is written as it is: that it agrees with `document_info` and identifies the
+    /// standards of the document is up to the caller. A document that has the metadata of
+    /// `set_document_metadata` cannot have a packet of the caller (an error).
     pub fn set_metadata(&mut self, xmp: &str) -> Result<(), Error> {
+        if self.typed_metadata.is_some() {
+            return Err(crate::metadata::MetadataError::TwoPackets.into());
+        }
+        self.write_metadata(xmp)
+    }
+
+    fn write_metadata(&mut self, xmp: &str) -> Result<(), Error> {
         // the packet has to be readable as it is, so it is not filtered, and in an ASCII-only file
         // its characters are written as references
         let data = if self.resolved.ascii_only { ascii_xml(xmp)? } else { xmp.to_owned() };
@@ -522,8 +537,28 @@ impl<'a> DocumentContext<'a> {
     /// Sets the metadata of the document from `metadata` (see `set_metadata`). The packet
     /// identifies the file as the standards that the document is written for
     /// (`DocumentContext::new`): PDF/A, PDF/UA and WTPDF, with the level or part of each.
+    #[deprecated(since = "0.3.0", note = "use `set_document_metadata` with `DocumentMetadata::try_from(&metadata)?`, which also writes the document information dictionary")]
     pub fn set_xmp(&mut self, metadata: &crate::xmp::XmpMetadata) -> Result<(), Error> {
         self.set_metadata(&metadata.to_xml(self.standards))
+    }
+
+    /// Sets the metadata of the document. The XMP packet has all of it and identifies the standards
+    /// that the document is written for; the document information dictionary has the entries that
+    /// the version and the standards allow (see `DocumentMetadata::to_info`).
+    ///
+    /// Both are written when the document is finished, and a second call replaces the metadata of
+    /// the first. `document_info` can have other entries. One that the metadata is about (`Title`,
+    /// `Author`, `Subject`, `Keywords`, `Creator`, `Producer`, `CreationDate` and `ModDate`) has to
+    /// have the value that the metadata gives it, or `finish` fails. The metadata cannot be
+    /// combined with a packet of `set_metadata` or `set_xmp`.
+    pub fn set_document_metadata(&mut self, metadata: &crate::metadata::DocumentMetadata) -> Result<(), Error> {
+        let has_packet = self.document_catalog.as_ref().is_some_and(|catalog| catalog.metadata.is_some());
+        if has_packet {
+            return Err(crate::metadata::MetadataError::TwoPackets.into());
+        }
+        let xml = metadata.to_xml(self.standards)?;
+        self.typed_metadata = Some((metadata.clone(), xml));
+        Ok(())
     }
 
     /// Sets the document outline (bookmarks): the tree of `items` becomes the `/Outlines` entry of
@@ -882,6 +917,10 @@ impl<'a> DocumentContext<'a> {
     /// Finish the `Context` and flush all remaining writes.
     pub fn finish(mut self) -> Result<(), Error> {
         self.start_pdf()?;
+        if let Some((metadata, xml)) = self.typed_metadata.take() {
+            metadata.merge_info(&mut self.document_info, self.version, self.standards)?;
+            self.write_metadata(&xml)?;
+        }
         let document_catalog = self.write_document_catalog()?;
         let document_info = if !self.document_info.is_empty() {
             Some(self.write_document_info()?)

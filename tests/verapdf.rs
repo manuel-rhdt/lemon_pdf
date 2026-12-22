@@ -259,7 +259,7 @@ fn a_native_mathml_pdfa4f_document_conforms() {
         AttributeObject, AttributeValue, Namespace, NamespaceRoleTarget, NumberTree, ParentTreeEntry, StructElem,
         StructKid, StructParent, StructTreeRoot, StructType,
     };
-    use lemon_pdf::xmp::XmpMetadata;
+    use lemon_pdf::metadata::DocumentMetadata;
     use lemon_pdf::Page;
 
     let Some(lib) = verapdf::lib() else {
@@ -270,9 +270,9 @@ fn a_native_mathml_pdfa4f_document_conforms() {
     {
         let mut context = OutputProfile::<V20, Pdfa4f>::new().enable_object_streams().enable_compression().build(&mut bytes);
         context
-            .set_xmp(&XmpMetadata {
-                title: Some("A formula".to_owned()),
-                language: Some("en".to_owned()),
+            .set_document_metadata(&DocumentMetadata {
+                title: "A formula".into(),
+                languages: vec!["en".to_owned()],
                 ..Default::default()
             })
             .unwrap();
@@ -393,7 +393,7 @@ fn a_pdfa3a_document_with_associated_files_conforms() {
     use lemon_pdf::object::{ByteString, Name, TextString};
     use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
     use lemon_pdf::structure_tree::{NumberTree, ParentTreeEntry, StructElem, StructKid, StructParent, StructTreeRoot, StructType};
-    use lemon_pdf::xmp::XmpMetadata;
+    use lemon_pdf::metadata::DocumentMetadata;
     use lemon_pdf::Page;
 
     let Some(lib) = verapdf::lib() else {
@@ -404,7 +404,7 @@ fn a_pdfa3a_document_with_associated_files_conforms() {
     {
         let mut context = OutputProfile::<V17, Pdfa3a>::new().enable_object_streams().enable_compression().build(&mut bytes);
         context
-            .set_xmp(&XmpMetadata { title: Some("A chart".to_owned()), language: Some("en".to_owned()), ..Default::default() })
+            .set_document_metadata(&DocumentMetadata { title: "A chart".into(), languages: vec!["en".to_owned()], ..Default::default() })
             .unwrap();
         context.set_lang("en");
         context
