@@ -83,10 +83,26 @@ pub(crate) struct Packet {
     schemas: String,
 }
 
+/// The description of a structure for PDF/A (`pdfaType`).
+#[derive(Debug, Clone)]
+pub(crate) struct TypeDescription {
+    pub name: String,
+    pub namespace: String,
+    pub prefix: String,
+    pub description: String,
+    /// The name, type and description of each field.
+    pub fields: Vec<[String; 3]>,
+}
+
 impl Packet {
     /// Declares a namespace that is not `dc`, `pdf`, `xmp` or one of the standards.
     pub fn namespace(&mut self, prefix: &str, uri: &str) {
         let _ = write!(self.namespaces, "\n    xmlns:{prefix}=\"{}\"", escape(uri));
+    }
+
+    /// A property that is already XML.
+    pub fn element(&mut self, xml: &str) {
+        let _ = writeln!(self.properties, "   {xml}");
     }
 
     /// A simple property.
@@ -129,8 +145,9 @@ impl Packet {
     }
 
     /// Describes a schema that PDF/A does not predefine (ISO 19005-2, 6.6.2.3.3). A property is its
-    /// name, type, category and description.
-    pub fn describe_schema(&mut self, schema: &str, uri: &str, prefix: &str, properties: &[[String; 4]]) {
+    /// name, type, category and description. The types are those that the properties have on top of
+    /// the ones of XMP.
+    pub fn describe_schema(&mut self, schema: &str, uri: &str, prefix: &str, properties: &[[String; 4]], types: &[TypeDescription]) {
         let _ = write!(
             self.schemas,
             "     <rdf:li rdf:parseType=\"Resource\">
@@ -156,7 +173,42 @@ impl Packet {
                 escape(description)
             );
         }
-        self.schemas += "       </rdf:Seq>\n      </pdfaSchema:property>\n     </rdf:li>\n";
+        self.schemas += "       </rdf:Seq>\n      </pdfaSchema:property>\n";
+        if !types.is_empty() {
+            self.schemas += "      <pdfaSchema:valueType>\n       <rdf:Seq>\n";
+            for value_type in types {
+                let _ = write!(
+                    self.schemas,
+                    "        <rdf:li rdf:parseType=\"Resource\">
+         <pdfaType:type>{}</pdfaType:type>
+         <pdfaType:namespaceURI>{}</pdfaType:namespaceURI>
+         <pdfaType:prefix>{}</pdfaType:prefix>
+         <pdfaType:description>{}</pdfaType:description>
+         <pdfaType:field>
+          <rdf:Seq>
+",
+                    value_type.name,
+                    escape(&value_type.namespace),
+                    value_type.prefix,
+                    escape(&value_type.description)
+                );
+                for [name, field_type, description] in &value_type.fields {
+                    let _ = write!(
+                        self.schemas,
+                        "           <rdf:li rdf:parseType=\"Resource\">
+            <pdfaField:name>{name}</pdfaField:name>
+            <pdfaField:valueType>{field_type}</pdfaField:valueType>
+            <pdfaField:description>{}</pdfaField:description>
+           </rdf:li>
+",
+                        escape(description)
+                    );
+                }
+                self.schemas += "          </rdf:Seq>\n         </pdfaType:field>\n        </rdf:li>\n";
+            }
+            self.schemas += "       </rdf:Seq>\n      </pdfaSchema:valueType>\n";
+        }
+        self.schemas += "     </rdf:li>\n";
     }
 
     /// The packet, with the identification of `standards`.
@@ -173,6 +225,7 @@ impl Packet {
                     property("part", "Indicates, which part of ISO 14289 standard is followed"),
                     property("rev", "Revision of ISO 14289 standard"),
                 ],
+                &[],
             );
         }
         let Packet { mut properties, namespaces, schemas } = self;
@@ -244,7 +297,7 @@ pub(crate) fn xml_text(text: &str) -> String {
 
 /// Escapes text for XML 1.0, without the characters that XML cannot have. A carriage return is a
 /// reference, because XML reads it as a line feed otherwise.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in xml_text(text).chars() {
         match c {
@@ -268,7 +321,9 @@ const PDFA_NAMESPACES: &str = "
     xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\"
     xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\"
     xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\"
-    xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\"";
+    xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\"
+    xmlns:pdfaType=\"http://www.aiim.org/pdfa/ns/type#\"
+    xmlns:pdfaField=\"http://www.aiim.org/pdfa/ns/field#\"";
 
 #[cfg(test)]
 mod tests {

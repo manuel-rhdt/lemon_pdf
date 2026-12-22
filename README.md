@@ -99,8 +99,14 @@ The dictionary has no custom entries: a custom property belongs in an `XmpSchema
   PDF/A-4 has no dictionary. PDF/A-1 wants the entries to be equivalent to XMP, so it has no `Author`
   if there are several authors, and only the dates that have a time and a zone and no fraction of a second.
 - The schema of a custom property is described in the packet for PDF/A-1 to -3, as they want it. The
-  RELAX NG file that PDF/A-4 recommends is not written. Structures and qualifiers are not
-  supported as custom values.
+  RELAX NG file that PDF/A-4 recommends is not written. Values can be lists, localized texts and
+  structures (`XmpStruct`), but not have qualifiers.
+
+For a scientific article, `DocumentMetadata::article` has what publishers write: the DOI, the journal,
+volume, issue and pages (PRISM), the version of the article, like an accepted manuscript (NISO JAV), and
+the licences (NISO ALI). An `Author` can have an ORCID iD, which is written as Springer Nature does, because
+XMP has no property for it. DOIs, ISSNs and ORCID iDs are checked. Affiliations and funding have no
+vocabulary that is in common use in PDF: they can be written as an `XmpSchema` with structures.
 
 `set_metadata` writes an XMP packet of the caller instead, and cannot be combined with this. The older
 `set_xmp` is deprecated; `DocumentMetadata::try_from(&xmp_metadata)?` converts its argument.

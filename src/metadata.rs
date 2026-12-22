@@ -32,7 +32,8 @@ use std::str::FromStr;
 use crate::conformance::{PdfAPart, Standards};
 use crate::document::{DocumentInfo, Version};
 use crate::object::TextString;
-use crate::xmp::{xml_text, Packet, XmpMetadata};
+use crate::article::{self, Article};
+use crate::xmp::{escape, xml_text, Packet, TypeDescription, XmpMetadata};
 
 /// The metadata of a document. What is empty or `None` is not written.
 ///
@@ -48,8 +49,8 @@ pub struct DocumentMetadata {
     pub description: LocalizedText,
     /// `dc:rights`.
     pub rights: LocalizedText,
-    /// `dc:creator`, in the order of the authors.
-    pub authors: Vec<String>,
+    /// `dc:creator`, in the order of the authors, and their ORCID iDs.
+    pub authors: Vec<Author>,
     /// `dc:contributor`.
     pub contributors: Vec<String>,
     /// `dc:publisher`.
@@ -82,8 +83,47 @@ pub struct DocumentMetadata {
     pub creator_tool: Option<String>,
     /// `pdf:Producer`: the program that wrote the PDF.
     pub producer: Option<String>,
+    /// The publication, if the document is a scientific article.
+    pub article: Option<Article>,
     /// Properties that are not among the fields above.
     pub extensions: Vec<XmpSchema>,
+}
+
+/// An author of the document.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Author {
+    /// The name, as it is shown.
+    pub name: String,
+    /// The ORCID iD, like `0000-0002-1825-0097`, alone or as a URL.
+    ///
+    /// XMP has no property for it. It is written as Springer Nature does: `sn:authorInfo`, a list of
+    /// the names and iDs of the authors that have one.
+    pub orcid: Option<String>,
+}
+
+impl Author {
+    /// An author without an ORCID iD.
+    pub fn new(name: impl Into<String>) -> Self {
+        Author { name: name.into(), orcid: None }
+    }
+
+    /// Sets the ORCID iD.
+    pub fn with_orcid(mut self, orcid: impl Into<String>) -> Self {
+        self.orcid = Some(orcid.into());
+        self
+    }
+}
+
+impl From<&str> for Author {
+    fn from(name: &str) -> Self {
+        Author::new(name)
+    }
+}
+
+impl From<String> for Author {
+    fn from(name: String) -> Self {
+        Author::new(name)
+    }
 }
 
 /// A text in one or more languages (a language alternative of XMP).
@@ -394,23 +434,124 @@ pub enum XmpValue {
     Date(Date),
     /// A text in several languages.
     Localized(LocalizedText),
+    /// Named fields.
+    Struct(XmpStruct),
     /// A list without an order. The items are of one type, and neither lists nor localized texts.
     Bag(Vec<XmpValue>),
     /// A list with an order. The items are as in `Bag`.
     Seq(Vec<XmpValue>),
 }
 
-impl XmpValue {
-    /// The name of the type in an extension schema.
-    fn type_name(&self) -> Result<String, MetadataError> {
-        let array = |kind: &str, items: &[XmpValue]| {
-            let invalid = Err(MetadataError::InvalidArray);
-            let Some(first) = items.first() else { return invalid };
-            let same = items.iter().all(|item| std::mem::discriminant(item) == std::mem::discriminant(first));
-            if !same || matches!(first, XmpValue::Localized(_) | XmpValue::Bag(_) | XmpValue::Seq(_)) {
-                return invalid;
+/// A structure: a value of named fields, like a grant with a funder and a number.
+///
+/// Structures with the same `type_name` in a schema are of one type. They need not all have the same
+/// fields, but a field has to have the same type in all of them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct XmpStruct {
+    /// The name of the type, for the description in PDF/A.
+    pub type_name: String,
+    /// The URI of the namespace of the fields, which can be the one of the schema.
+    pub namespace: String,
+    /// The prefix of the namespace.
+    pub prefix: String,
+    /// What the type is, for the description in PDF/A.
+    pub description: String,
+    pub fields: Vec<XmpField>,
+}
+
+/// A field of an [`XmpStruct`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct XmpField {
+    /// The name without the prefix, an ASCII name.
+    pub name: String,
+    pub value: XmpValue,
+    /// What the field is, for the description in PDF/A.
+    pub description: String,
+}
+
+impl XmpStruct {
+    /// A structure without fields.
+    pub fn new(
+        type_name: impl Into<String>,
+        namespace: impl Into<String>,
+        prefix: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        XmpStruct {
+            type_name: type_name.into(),
+            namespace: namespace.into(),
+            prefix: prefix.into(),
+            description: description.into(),
+            fields: vec![],
+        }
+    }
+
+    /// Adds a field.
+    pub fn with(mut self, name: impl Into<String>, value: XmpValue, description: impl Into<String>) -> Self {
+        self.fields.push(XmpField { name: name.into(), value, description: description.into() });
+        self
+    }
+
+    /// Checks the structure and adds its type to `types`, or its fields to the type that is there.
+    fn describe(&self, types: &mut Vec<TypeDescription>, namespaces: &mut Namespaces) -> Result<String, MetadataError> {
+        const XMP_TYPES: [&str; 8] = ["Text", "URI", "URL", "Integer", "Real", "Boolean", "Date", "MIMEType"];
+        check_name(&self.type_name)?;
+        if XMP_TYPES.iter().any(|name| name.eq_ignore_ascii_case(&self.type_name)) {
+            return Err(MetadataError::InvalidName(self.type_name.clone()));
+        }
+        if self.fields.is_empty() {
+            return Err(MetadataError::InvalidValue);
+        }
+        namespaces.declare(&self.prefix, &self.namespace)?;
+        let mut fields = vec![];
+        for (index, field) in self.fields.iter().enumerate() {
+            check_name(&field.name)?;
+            if self.fields[..index].iter().any(|other| other.name == field.name) {
+                return Err(MetadataError::Duplicate(format!("{}:{}", self.prefix, field.name)));
             }
-            Ok(format!("{kind} {}", first.type_name()?))
+            fields.push([field.name.clone(), field.value.describe(types, namespaces)?, field.description.clone()]);
+        }
+        let conflict = || MetadataError::Duplicate(self.type_name.clone());
+        let Some(known) = types.iter_mut().find(|known| known.name == self.type_name) else {
+            types.push(TypeDescription {
+                name: self.type_name.clone(),
+                namespace: self.namespace.clone(),
+                prefix: self.prefix.clone(),
+                description: self.description.clone(),
+                fields,
+            });
+            return Ok(self.type_name.clone());
+        };
+        if known.namespace != self.namespace {
+            return Err(conflict());
+        }
+        for field in fields {
+            match known.fields.iter().find(|other| other[0] == field[0]) {
+                Some(other) if other[1] != field[1] => return Err(conflict()),
+                Some(_) => {}
+                None => known.fields.push(field),
+            }
+        }
+        Ok(self.type_name.clone())
+    }
+}
+
+impl XmpValue {
+    /// Checks the value and gives the name of its type in an extension schema. The types of the
+    /// structures in it are added to `types`, and their namespaces to `namespaces`.
+    fn describe(&self, types: &mut Vec<TypeDescription>, namespaces: &mut Namespaces) -> Result<String, MetadataError> {
+        let mut array = |kind: &str, items: &[XmpValue]| {
+            let mut item_type = None;
+            for item in items {
+                if matches!(item, XmpValue::Localized(_) | XmpValue::Bag(_) | XmpValue::Seq(_)) {
+                    return Err(MetadataError::InvalidValue);
+                }
+                let this = item.describe(types, namespaces)?;
+                if item_type.get_or_insert_with(|| this.clone()) != &this {
+                    return Err(MetadataError::InvalidValue);
+                }
+            }
+            item_type.map(|item_type| format!("{kind} {item_type}")).ok_or(MetadataError::InvalidValue)
         };
         Ok(match self {
             XmpValue::Text(_) => "Text".to_owned(),
@@ -421,33 +562,74 @@ impl XmpValue {
             XmpValue::Localized(text) => {
                 text.check()?;
                 if text.is_empty() {
-                    return Err(MetadataError::InvalidArray);
+                    return Err(MetadataError::InvalidValue);
                 }
                 "Lang Alt".to_owned()
             }
+            XmpValue::Struct(value) => value.describe(types, namespaces)?,
             XmpValue::Bag(items) => array("bag", items)?,
             XmpValue::Seq(items) => array("seq", items)?,
         })
     }
 
-    /// The text of a simple value.
-    fn text(&self) -> String {
+    /// The value as the XML element `tag`.
+    fn to_element(&self, tag: &str) -> String {
+        let array = |kind: &str, items: &[XmpValue]| {
+            let items: String = items.iter().map(|item| item.to_element("rdf:li")).collect();
+            format!("<{tag}><rdf:{kind}>{items}</rdf:{kind}></{tag}>")
+        };
+        let simple = |text: &str| format!("<{tag}>{}</{tag}>", escape(text));
         match self {
-            XmpValue::Text(text) | XmpValue::Uri(text) => text.clone(),
-            XmpValue::Integer(number) => number.to_string(),
-            XmpValue::Boolean(value) => if *value { "True" } else { "False" }.to_owned(),
-            XmpValue::Date(date) => date.to_string(),
-            XmpValue::Localized(_) | XmpValue::Bag(_) | XmpValue::Seq(_) => unreachable!("not a simple value"),
+            XmpValue::Text(text) | XmpValue::Uri(text) => simple(text),
+            XmpValue::Integer(number) => simple(&number.to_string()),
+            XmpValue::Boolean(value) => simple(if *value { "True" } else { "False" }),
+            XmpValue::Date(date) => simple(&date.to_string()),
+            XmpValue::Localized(text) => {
+                let item = |(language, text): (&str, &str)| format!("<rdf:li xml:lang=\"{language}\">{}</rdf:li>", escape(text));
+                let items: String = text.items().into_iter().map(item).collect();
+                format!("<{tag}><rdf:Alt>{items}</rdf:Alt></{tag}>")
+            }
+            XmpValue::Struct(value) => {
+                let fields: String =
+                    value.fields.iter().map(|field| field.value.to_element(&format!("{}:{}", value.prefix, field.name))).collect();
+                format!("<{tag} rdf:parseType=\"Resource\">{fields}</{tag}>")
+            }
+            XmpValue::Bag(items) => array("Bag", items),
+            XmpValue::Seq(items) => array("Seq", items),
         }
     }
+}
 
-    fn write(&self, packet: &mut Packet, tag: &str) {
-        match self {
-            XmpValue::Localized(text) => packet.localized(tag, &text.items()),
-            XmpValue::Bag(items) => packet.array(tag, "Bag", items.iter().map(XmpValue::text)),
-            XmpValue::Seq(items) => packet.array(tag, "Seq", items.iter().map(XmpValue::text)),
-            simple => packet.text(tag, &simple.text()),
+/// The namespaces of the extensions, by prefix.
+#[derive(Debug, Default)]
+struct Namespaces(Vec<(String, String)>);
+
+impl Namespaces {
+    /// Adds a namespace of the caller. It has one prefix, and the prefix no other namespace.
+    fn declare(&mut self, prefix: &str, uri: &str) -> Result<(), MetadataError> {
+        check_name(prefix)?;
+        if uri.is_empty() || !uri.contains(':') || uri.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(MetadataError::InvalidNamespace(uri.to_owned()));
         }
+        if RESERVED_NAMESPACES.contains(&uri)
+            || RESERVED_NAMESPACE_STARTS.iter().any(|start| uri.starts_with(start))
+            || STANDARD_SCHEMAS.iter().any(|(_, standard, _)| *standard == uri)
+        {
+            return Err(MetadataError::Reserved(uri.to_owned()));
+        }
+        if RESERVED_PREFIXES.contains(&prefix)
+            || STANDARD_SCHEMAS.iter().any(|(standard, ..)| *standard == prefix)
+            || prefix.get(..3).is_some_and(|start| start.eq_ignore_ascii_case("xml"))
+        {
+            return Err(MetadataError::Reserved(prefix.to_owned()));
+        }
+        match self.0.iter().find(|(other_prefix, other)| other_prefix == prefix || other == uri) {
+            None => self.0.push((prefix.to_owned(), uri.to_owned())),
+            Some((other_prefix, other)) if other_prefix == prefix && other == uri => {}
+            Some((_, other)) if other == uri => return Err(MetadataError::Duplicate(uri.to_owned())),
+            Some(_) => return Err(MetadataError::Duplicate(prefix.to_owned())),
+        }
+        Ok(())
     }
 }
 
@@ -467,13 +649,18 @@ pub enum MetadataError {
     InvalidNamespace(String),
     /// The namespace or prefix is the writer's.
     Reserved(String),
-    /// Two schemas have the same namespace or prefix, or two properties the same name.
+    /// Two schemas have the same namespace or prefix, two properties or fields the same name, or two
+    /// structures with the same name of the type do not fit together.
     Duplicate(String),
     /// A standard schema does not have the property (with a value of that type), or not in the
     /// standard that the file is written for, or the property has a field in `DocumentMetadata`.
     UnsupportedProperty(String),
-    /// A list or a localized text is empty, or a list has items of several types or lists.
-    InvalidArray,
+    /// A list, a structure or a localized text is empty, or a list has items of several types, lists
+    /// or localized texts.
+    InvalidValue,
+    /// The identifier (a DOI, an ISSN or an ORCID iD) is not written as it should be, or its check
+    /// digit is wrong.
+    InvalidIdentifier(&'static str, String),
     /// The document has both an XMP packet of the caller and typed metadata.
     TwoPackets,
 }
@@ -491,7 +678,10 @@ impl fmt::Display for MetadataError {
             MetadataError::UnsupportedProperty(text) => {
                 write!(f, "{text} cannot be an extension property: it has a field of its own, or its schema (in this standard) does not have it with this type")
             }
-            MetadataError::InvalidArray => write!(f, "an XMP list has to have items, all of one simple type"),
+            MetadataError::InvalidValue => {
+                write!(f, "an XMP value cannot be empty, and the items of a list have to be of one type that is not a list")
+            }
+            MetadataError::InvalidIdentifier(kind, text) => write!(f, "{text:?} is not a valid {kind}"),
             MetadataError::TwoPackets => {
                 write!(f, "a document has either set_document_metadata or set_metadata/set_xmp, not both")
             }
@@ -594,7 +784,7 @@ impl DocumentMetadata {
         for language in &self.languages {
             check_language(language)?;
         }
-        packet.array("dc:creator", "Seq", &self.authors);
+        packet.array("dc:creator", "Seq", self.author_names());
         for (tag, items) in [
             ("dc:contributor", &self.contributors),
             ("dc:publisher", &self.publishers),
@@ -607,7 +797,7 @@ impl DocumentMetadata {
         }
         packet.array("dc:date", "Seq", self.dates.iter().map(Date::to_string));
         let texts = [
-            ("dc:identifier", self.primary_identifier.clone()),
+            ("dc:identifier", self.primary_identifier.clone().or_else(|| Some(format!("doi:{}", self.article.as_ref()?.doi.as_ref()?)))),
             ("dc:source", self.source.clone()),
             ("pdf:Keywords", joined(&self.keywords)),
             ("pdf:Producer", self.producer.clone()),
@@ -629,54 +819,69 @@ impl DocumentMetadata {
         Ok(packet.finish(standards))
     }
 
+    fn author_names(&self) -> Vec<String> {
+        self.authors.iter().map(|author| author.name.clone()).collect()
+    }
+
+    /// The extensions of the caller, with the properties of the article and the ORCID iDs.
+    fn all_extensions(&self) -> Result<Vec<XmpSchema>, MetadataError> {
+        const SN: &str = "http://springernature.com/ns/xmpExtensions/2.0/";
+        const SN_AUTHOR: &str = "http://springernature.com/ns/xmpExtensions/2.0/authorInfo/";
+        let mut own = self.article.as_ref().map(Article::schemas).transpose()?.unwrap_or_default();
+        let mut authors = vec![];
+        for author in &self.authors {
+            if let Some(orcid) = &author.orcid {
+                authors.push(XmpValue::Struct(
+                    XmpStruct::new("AuthorInformation", SN_AUTHOR, "author", "Name and ORCID iD of an author")
+                        .with("name", XmpValue::Text(author.name.clone()), "Name of the author")
+                        .with("orcid", XmpValue::Uri(article::orcid_url(orcid)?), "ORCID iD of the author"),
+                ));
+            }
+        }
+        if !authors.is_empty() {
+            own.push(XmpSchema::new(SN, "sn", "Springer Nature XMP extensions").with("authorInfo", XmpValue::Bag(authors), "Authors with an ORCID iD"));
+        }
+        // the caller can have more properties of the same schemas
+        let mut extensions = self.extensions.clone();
+        for schema in own {
+            match extensions.iter_mut().find(|other| other.namespace == schema.namespace && other.prefix == schema.prefix) {
+                Some(other) => other.properties.extend(schema.properties),
+                None => extensions.push(schema),
+            }
+        }
+        Ok(extensions)
+    }
+
     fn write_extensions(&self, packet: &mut Packet, standards: Standards) -> Result<(), MetadataError> {
         let part = standards.pdfa.map(|level| level.part());
         let described = part.is_some_and(|part| !part.is_pdf2());
-        for (index, schema) in self.extensions.iter().enumerate() {
+        let extensions = self.all_extensions()?;
+        let mut namespaces = Namespaces::default();
+        for (index, schema) in extensions.iter().enumerate() {
             let XmpSchema { namespace, prefix, .. } = schema;
-            let standard = STANDARD_SCHEMAS.iter().find(|(_, uri, _)| uri == namespace);
-            check_name(prefix)?;
-            if namespace.is_empty() || !namespace.contains(':') || namespace.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                return Err(MetadataError::InvalidNamespace(namespace.clone()));
-            }
-            if RESERVED_NAMESPACES.contains(&namespace.as_str())
-                || RESERVED_NAMESPACE_STARTS.iter().any(|start| namespace.starts_with(start))
-            {
-                return Err(MetadataError::Reserved(namespace.clone()));
+            if extensions[..index].iter().any(|other| other.namespace == *namespace) {
+                return Err(MetadataError::Duplicate(namespace.clone()));
             }
             // a standard schema has its own prefix, whatever the caller calls it
+            let standard = STANDARD_SCHEMAS.iter().find(|(_, uri, _)| uri == namespace);
             let prefix = match standard {
                 Some((prefix, ..)) => *prefix,
-                None if RESERVED_PREFIXES.contains(&prefix.as_str())
-                    || STANDARD_SCHEMAS.iter().any(|(standard, ..)| standard == prefix)
-                    || prefix.get(..3).is_some_and(|start| start.eq_ignore_ascii_case("xml")) =>
-                {
-                    return Err(MetadataError::Reserved(prefix.clone()));
-                }
                 None => prefix.as_str(),
             };
-            for other in &self.extensions[..index] {
-                if other.namespace == *namespace {
-                    return Err(MetadataError::Duplicate(namespace.clone()));
-                }
-                if standard.is_none() && other.prefix == prefix && !STANDARD_SCHEMAS.iter().any(|(_, uri, _)| *uri == other.namespace) {
-                    return Err(MetadataError::Duplicate(prefix.to_owned()));
-                }
-            }
-            if schema.properties.is_empty() {
-                continue;
-            }
-            if !matches!(prefix, "dc" | "pdf" | "xmp") {
+            if standard.is_none() {
+                namespaces.declare(prefix, namespace)?;
+            } else if prefix == "xmpRights" {
                 packet.namespace(prefix, namespace);
             }
-            let mut described_properties = vec![];
+            let mut properties = vec![];
+            let mut types = vec![];
             for (index, property) in schema.properties.iter().enumerate() {
                 check_name(&property.name)?;
                 let tag = format!("{prefix}:{}", property.name);
                 if schema.properties[..index].iter().any(|other| other.name == property.name) {
                     return Err(MetadataError::Duplicate(tag));
                 }
-                let value_type = property.value.type_name()?;
+                let value_type = property.value.describe(&mut types, &mut namespaces)?;
                 if let Some((_, _, properties)) = standard {
                     let allowed = properties.iter().any(|(name, value, pdfa1)| {
                         *name == property.name && *value == value_type && (*pdfa1 || part != Some(PdfAPart::Part1))
@@ -685,16 +890,19 @@ impl DocumentMetadata {
                         return Err(MetadataError::UnsupportedProperty(tag));
                     }
                 }
-                property.value.write(packet, &tag);
+                packet.element(&property.value.to_element(&tag));
                 let category = match property.category {
                     XmpCategory::External => "external",
                     XmpCategory::Internal => "internal",
                 };
-                described_properties.push([property.name.clone(), value_type, category.to_owned(), property.description.clone()]);
+                properties.push([property.name.clone(), value_type, category.to_owned(), property.description.clone()]);
             }
-            if described && standard.is_none() {
-                packet.describe_schema(&schema.description, namespace, prefix, &described_properties);
+            if described && standard.is_none() && !properties.is_empty() {
+                packet.describe_schema(&schema.description, namespace, prefix, &properties, &types);
             }
+        }
+        for (prefix, uri) in &namespaces.0 {
+            packet.namespace(prefix, uri);
         }
         Ok(())
     }
@@ -716,7 +924,7 @@ impl DocumentMetadata {
         // PDF/A-1 compares `Author` with the only item of `dc:creator` (ISO 19005-1, 6.7.3), so
         // that several authors have no equivalent in the dictionary
         let part1 = standards.pdfa.is_some_and(|level| level.part() == PdfAPart::Part1);
-        let authors = joined(&self.authors).filter(|_| !part1 || self.authors.len() == 1);
+        let authors = joined(&self.author_names()).filter(|_| !part1 || self.authors.len() == 1);
         // it compares the dates too, as points in time
         let date = |date: &Option<Date>| date.as_ref().filter(|date| !part1 || date.is_exact_in_pdf()).map(Date::to_pdf_date);
         [
@@ -749,7 +957,7 @@ impl TryFrom<&XmpMetadata> for DocumentMetadata {
         Ok(DocumentMetadata {
             title: metadata.title.clone().map(LocalizedText::new).unwrap_or_default(),
             description: metadata.description.clone().map(LocalizedText::new).unwrap_or_default(),
-            authors: metadata.authors.clone(),
+            authors: metadata.authors.iter().cloned().map(Author::new).collect(),
             keywords: keywords.split(separator).map(str::trim).filter(|keyword| !keyword.is_empty()).map(str::to_owned).collect(),
             languages: metadata.language.iter().cloned().collect(),
             creation_date: date(&metadata.create_date)?,
