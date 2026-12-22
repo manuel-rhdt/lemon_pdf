@@ -26,7 +26,8 @@ Covered: pages and content streams, the 14 standard fonts, Type 0 / CIDFont
 structures, images (soft masks, ICC-based colour), axial, radial and mesh
 shadings, tiling patterns, annotations and destinations, outlines, page labels,
 tagged-PDF structure trees (with the namespaces, roles and attributes of PDF 2.0),
-embedded and associated files, XMP metadata and output intents.
+embedded and associated files, document metadata (XMP and the information
+dictionary) and output intents.
 
 ```rust
 use lemon_pdf::pagetree::Page;
@@ -46,7 +47,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 See `examples/` for text, graphics, shadings, soft masks, associated files
-(`associated_files.rs`) and native MathML tagging (`native_mathml.rs`).
+(`associated_files.rs`), native MathML tagging (`native_mathml.rs`) and document
+metadata (`metadata.rs`).
 
 ## Output profiles
 
@@ -59,7 +61,7 @@ cross-reference streams; PDF/A has no file of only ASCII bytes). A standard and 
 to fit: PDF/A-1 to -3 and PDF/UA-1 are PDF 1.n files, PDF/A-4, PDF/UA-2 and WTPDF 1.0 are PDF
 2.0, and the combination that does not fit does not compile.
 
-The standards are what the XMP metadata of the file identifies (when `set_xmp` writes it):
+The standards are what the XMP metadata of the file identifies (when `set_document_metadata` writes it):
 `pdfaid:part` and `pdfaid:conformance` for PDF/A, `pdfuaid:part` and `pdfuaid:rev` (2024 for
 part 2) for PDF/UA, and a PDF Declaration (`pdfd:conformsTo`) for WTPDF. A file can conform to
 several standards at once, like PDF/A-4f with PDF/UA-2; the standard types do not compose, so a
@@ -79,6 +81,33 @@ them: cross-reference streams and object streams (which bring the former with th
 (`WriterConfig`), says which features are on, and is the only way to make the configuration
 that `DocumentContext::new` takes. A program that learns the level when it runs matches on it
 and makes the profile of each case.
+
+## Metadata
+
+`DocumentContext::set_document_metadata` takes a `DocumentMetadata`: the properties of Dublin Core
+(titles, descriptions and rights in several languages, authors, contributors, publishers, keywords,
+languages, identifiers, source, relations, types, dates), the timestamps and programs of XMP, and
+properties of other schemas (`XmpSchema`). It writes them as XMP, with the identification of the
+standards of the profile, and derives the document information dictionary, so the two agree.
+The dictionary has no custom entries: a custom property belongs in an `XmpSchema`.
+
+- A `Date` keeps the precision that it is given with (`"2020-06".parse()`), and days that the
+  calendar does not have are refused. `dates` are about the work (its publication, say) and are only
+  in XMP; `creation_date` and `modification_date` are about the file. The writer never reads the
+  clock.
+- PDF 2.0 deprecates all of the dictionary but the two dates, so only they are written there, and
+  PDF/A-4 has no dictionary. PDF/A-1 wants the entries to be equivalent to XMP, so it has no `Author`
+  if there are several authors, and only the dates that have a time and a zone and no fraction of a second.
+- The schema of a custom property is described in the packet for PDF/A-1 to -3, as they want it. The
+  RELAX NG file that PDF/A-4 recommends is not written. Values can be lists, localized texts and
+  structures (`XmpStruct`), but not have qualifiers.
+
+The crate has the properties that XMP itself defines. Other vocabularies are the caller's: the example
+`metadata.rs` writes the journal, the version and the licence of a scientific article and the ORCID iD
+of an author, in the namespaces that publishers use.
+
+`set_metadata` writes an XMP packet of the caller instead, and cannot be combined with this. The older
+`set_xmp` is deprecated; `DocumentMetadata::try_from(&xmp_metadata)?` converts its argument.
 
 ## Embedded and associated files
 

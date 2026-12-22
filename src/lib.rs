@@ -34,6 +34,7 @@ pub mod graphics_state;
 pub mod icc;
 pub mod image;
 pub mod mesh;
+pub mod metadata;
 pub mod names;
 pub mod object;
 pub mod outline;

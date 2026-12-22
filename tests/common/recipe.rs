@@ -17,7 +17,7 @@ use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
 use lemon_pdf::page_labels::{PageLabel, PageLabelStyle};
 use lemon_pdf::pagetree::Page;
 use lemon_pdf::viewer_preferences::{Duplex, PrintScaling, ViewerPreferences};
-use lemon_pdf::xmp::XmpMetadata;
+use lemon_pdf::metadata::{Date, DocumentMetadata, Identifier, LocalizedText, XmpSchema, XmpStruct, XmpValue};
 use lemon_pdf::{DocumentContext, Pt};
 use proptest::prelude::*;
 
@@ -58,10 +58,12 @@ pub struct Meta {
     pub language: Option<String>,
     pub authors: Vec<String>,
     pub description: Option<String>,
-    pub keywords: Option<String>,
+    pub keywords: Vec<String>,
     pub creator_tool: Option<String>,
     pub producer: Option<String>,
-    pub date: Option<(u16, u8, u8)>,
+    pub date: Option<Date>,
+    /// The texts of the properties that few documents have; `None` is that this one has none.
+    pub rare: Option<(Vec<String>, Vec<Date>)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -152,14 +154,104 @@ fn meta() -> impl Strategy<Value = Meta> {
         prop::option::of(prop::sample::select(vec!["en".to_owned(), "de-DE".to_owned(), "zh-Hant-TW".to_owned()])),
         prop::collection::vec(text(), 0..3),
         prop::option::of(text()),
+        prop::collection::vec(text(), 0..3),
         prop::option::of(text()),
         prop::option::of(text()),
-        prop::option::of(text()),
-        prop::option::of((1970u16..2100, 1u8..=12, 1u8..=28)),
+        prop::option::of(date()),
+        prop::option::of((prop::collection::vec(text(), 1..3), prop::collection::vec(date(), 1..3))),
     )
-        .prop_map(|(title, language, authors, description, keywords, creator_tool, producer, date)| Meta {
-            title, language, authors, description, keywords, creator_tool, producer, date,
+        .prop_map(|(title, language, authors, description, keywords, creator_tool, producer, date, rare)| Meta {
+            title, language, authors, description, keywords, creator_tool, producer, date, rare,
         })
+}
+
+/// A date of any precision.
+fn date() -> impl Strategy<Value = Date> {
+    let zone = prop::sample::select(vec!["", "Z", "+05:30", "-08:00"]);
+    (1970u16..2100, 1u8..=12, 1u8..=28, 0u8..24, 0u8..60, 0u8..60, zone, 0usize..6).prop_map(
+        |(year, month, day, hour, minute, second, zone, precision)| {
+            let day = format!("{year:04}-{month:02}-{day:02}");
+            let time = format!("{day}T{hour:02}:{minute:02}");
+            let text = match precision {
+                0 => day[..4].to_owned(),
+                1 => day[..7].to_owned(),
+                2 => day,
+                3 => format!("{time}{zone}"),
+                4 => format!("{time}:{second:02}{zone}"),
+                _ => format!("{time}:{second:02}.25{zone}"),
+            };
+            text.parse().unwrap()
+        },
+    )
+}
+
+/// The metadata of the recipe, with every kind of property if it has the rare ones.
+fn document_metadata(meta: &Meta, pdfa1: bool) -> DocumentMetadata {
+    let mut metadata = DocumentMetadata {
+        title: meta.title.clone().map(LocalizedText::new).unwrap_or_default(),
+        languages: meta.language.iter().cloned().collect(),
+        authors: meta.authors.clone(),
+        description: meta.description.clone().map(LocalizedText::new).unwrap_or_default(),
+        keywords: meta.keywords.clone(),
+        creator_tool: meta.creator_tool.clone(),
+        producer: meta.producer.clone(),
+        creation_date: meta.date.clone(),
+        modification_date: meta.date.clone(),
+        ..Default::default()
+    };
+    let Some((texts, dates)) = &meta.rare else { return metadata };
+    let text = &texts[0];
+    let localized = LocalizedText::new(text.clone()).with("de", text.clone()).with("zh-Hant", "\u{66F8}");
+    if meta.title.is_some() {
+        metadata.title = metadata.title.with("fr", text.clone());
+    }
+    metadata.rights = localized.clone();
+    metadata.contributors = texts.clone();
+    metadata.publishers = texts.clone();
+    metadata.primary_identifier = Some(text.clone());
+    metadata.identifiers = vec![Identifier::new(text.clone()), Identifier::new("10.1234/x").with_scheme("DOI")];
+    metadata.source = Some(text.clone());
+    metadata.relations = texts.clone();
+    metadata.types = texts.clone();
+    metadata.dates = dates.clone();
+    metadata.metadata_date = Some(dates[0].clone());
+    // a structure in a structure, with fields in two namespaces, and one that lacks a field
+    let funder = XmpStruct::new("Funder", "https://example.com/ns/funder/", "funder", "A funder")
+        .with("name", XmpValue::Localized(localized.clone()), "The name")
+        .with("ids", XmpValue::Bag(vec![XmpValue::Uri("urn:f".to_owned())]), "The identifiers");
+    let grant = |number: i64| XmpStruct::new("Grant", "https://example.com/ns/a&b/", "ex", "A grant").with("number", XmpValue::Integer(number), "The number");
+    let grants = vec![XmpValue::Struct(grant(1)), XmpValue::Struct(grant(2).with("funder", XmpValue::Struct(funder.clone()), "Who pays"))];
+    let mut basic = XmpSchema::new("http://ns.adobe.com/xap/1.0/", "xmp", "XMP Basic")
+        .with("Nickname", XmpValue::Text(text.clone()), "")
+        .with("BaseURL", XmpValue::Uri("https://example.com/".to_owned()), "");
+    if !pdfa1 {
+        basic = basic.with("Label", XmpValue::Text(text.clone()), "").with("Rating", XmpValue::Integer(3), "");
+    }
+    metadata.extensions = vec![
+        XmpSchema::new("http://purl.org/dc/elements/1.1/", "dc", "Dublin Core").with("coverage", XmpValue::Text(text.clone()), ""),
+        basic,
+        XmpSchema::new("http://ns.adobe.com/xap/1.0/rights/", "xmpRights", "XMP Rights Management")
+            .with("Certificate", XmpValue::Uri("https://example.com/c".to_owned()), "")
+            .with("Marked", XmpValue::Boolean(true), "")
+            .with("Owner", XmpValue::Bag(vec![XmpValue::Text(text.clone())]), "")
+            .with("UsageTerms", XmpValue::Localized(localized.clone()), "")
+            .with("WebStatement", XmpValue::Uri("https://example.com/r".to_owned()), ""),
+        XmpSchema::new("http://ns.adobe.com/xap/1.0/mm/", "xmpMM", "XMP Media Management")
+            .with("DocumentID", XmpValue::Uri("uuid:1".to_owned()), "The document"),
+        XmpSchema::new("https://example.com/ns/a&b/", "ex", text.clone())
+            .with("grants", XmpValue::Seq(grants), "Some grants")
+            .with("funder", XmpValue::Struct(funder), "A funder")
+            .with("text", XmpValue::Text(text.clone()), text.clone())
+            .with("uri", XmpValue::Uri("urn:x".to_owned()), "A URI")
+            .with("integer", XmpValue::Integer(-7), "A number")
+            .with("boolean", XmpValue::Boolean(false), "A truth value")
+            .with("date", XmpValue::Date(dates[0].clone()), "A date")
+            .with("localized", XmpValue::Localized(localized), "A text")
+            .with("bag", XmpValue::Bag(texts.iter().cloned().map(XmpValue::Text).collect()), "Some texts")
+            .with("seq", XmpValue::Seq(dates.iter().cloned().map(XmpValue::Date).collect()), "Some dates")
+            .with("numbers", XmpValue::Seq(vec![XmpValue::Integer(1), XmpValue::Integer(2)]), "Some numbers"),
+    ];
+    metadata
 }
 
 fn viewer() -> impl Strategy<Value = Viewer> {
@@ -556,18 +648,8 @@ impl Writer<'_> {
             }
         }
         let meta = &recipe.meta;
-        let date = meta.date.map(|(year, month, day)| format!("{year:04}-{month:02}-{day:02}T12:00:00Z"));
-        context.set_xmp(&XmpMetadata {
-            title: meta.title.clone(),
-            language: meta.language.clone(),
-            authors: meta.authors.clone(),
-            description: meta.description.clone(),
-            keywords: meta.keywords.clone(),
-            creator_tool: meta.creator_tool.clone(),
-            producer: meta.producer.clone(),
-            create_date: date.clone(),
-            modify_date: date,
-        })?;
+        let pdfa1 = context.pdfa() == Some(lemon_pdf::conformance::PdfAPart::Part1);
+        context.set_document_metadata(&document_metadata(meta, pdfa1))?;
         if let Some(language) = &meta.language {
             context.set_lang(language);
         }

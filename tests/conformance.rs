@@ -169,7 +169,6 @@ fn ascii85_decode(encoded: &[u8]) -> Vec<u8> {
 #[test]
 fn an_ascii_only_file_has_only_ascii_bytes() {
     use lemon_pdf::image::Image;
-    use lemon_pdf::object::TextString;
     use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
 
     for compressed in [true, false] {
@@ -179,7 +178,7 @@ fn an_ascii_only_file_has_only_ascii_bytes() {
         {
             let mut context = profile.build(&mut buffer);
             assert!(context.ascii_only() && !context.object_streams());
-            context.document_info.insert("Title".to_owned(), TextString("Grüße €".to_owned()));
+            context.set_lang("Grüße €");
             context
                 .set_metadata("<?xpacket begin=\"\u{FEFF}\" id=\"x\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\">Grüße</x:xmpmeta>")
                 .unwrap();
@@ -241,7 +240,7 @@ fn ascii_only_has_no_object_streams() {
 #[test]
 fn the_metadata_says_the_level_that_the_document_is_written_for() {
     use lemon_pdf::conformance::PdfALevel;
-    use lemon_pdf::xmp::XmpMetadata;
+    use lemon_pdf::metadata::DocumentMetadata;
 
     let write = |level: Option<PdfALevel>| {
         let mut output = Vec::new();
@@ -251,7 +250,7 @@ fn the_metadata_says_the_level_that_the_document_is_written_for() {
                 _ => OutputProfile::<V17>::new().build(&mut output),
             };
             assert_eq!(context.pdfa_level(), level);
-            context.set_xmp(&XmpMetadata { title: Some("T".into()), ..Default::default() }).unwrap();
+            context.set_document_metadata(&DocumentMetadata { title: "T".into(), ..Default::default() }).unwrap();
             context.finish().unwrap();
         }
         String::from_utf8_lossy(&output).into_owned()
@@ -286,13 +285,13 @@ fn sixteen_bit_images_and_icc_v4_profiles_need_pdf_15() {
 fn the_profile_identifies_pdfua_and_wtpdf_in_the_metadata() {
     use lemon_pdf::conformance::standard::{Pdfua2, WtpdfAccessibility, WtpdfReuse};
     use lemon_pdf::conformance::{PdfUa, Wtpdf};
-    use lemon_pdf::xmp::XmpMetadata;
+    use lemon_pdf::metadata::DocumentMetadata;
 
     fn written<V: lemon_pdf::conformance::PdfVersion, S: lemon_pdf::conformance::StandardFor<V>>() -> String {
         let mut output = Vec::new();
         {
             let mut context = OutputProfile::<V, S>::new().build(&mut output);
-            context.set_xmp(&XmpMetadata { title: Some("T".into()), ..Default::default() }).unwrap();
+            context.set_document_metadata(&DocumentMetadata { title: "T".into(), ..Default::default() }).unwrap();
             context.finish().unwrap();
         }
         String::from_utf8_lossy(&output).into_owned()
