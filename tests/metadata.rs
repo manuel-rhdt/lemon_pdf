@@ -6,7 +6,6 @@ use lemon_pdf::conformance::{NoStandard, OutputProfile, V14, V17, V20};
 use lemon_pdf::metadata::{
     DocumentMetadata, Identifier, LocalizedText, MetadataError, XmpCategory, XmpProperty, XmpSchema, XmpValue,
 };
-use lemon_pdf::object::TextString;
 use lemon_pdf::DocumentContext;
 use std::collections::BTreeMap;
 use std::io::Error;
@@ -202,27 +201,39 @@ fn error(result: Result<Vec<u8>, Error>) -> MetadataError {
 }
 
 #[test]
-fn the_dictionary_cannot_contradict_the_metadata() {
-    let with_entry = |key: &'static str, value: &'static str| {
-        write!(V17, NoStandard, |context| {
-            context.document_info.insert(key.to_owned(), TextString(value.to_owned()));
-            context.set_document_metadata(&DocumentMetadata { title: "T".into(), ..Default::default() })
-        })
-    };
-    assert_eq!(error(with_entry("Title", "Other")), MetadataError::InfoConflict("Title".into()));
-    // an entry that the metadata does not have is a contradiction too
-    assert_eq!(error(with_entry("Producer", "P")), MetadataError::InfoConflict("Producer".into()));
-    let (info, _) = read(&with_entry("Title", "T").unwrap());
-    assert_eq!(info.len(), 1);
-    let (info, _) = read(&with_entry("Department", "Physics").unwrap());
-    assert_eq!((info["Department"].as_str(), info["Title"].as_str()), ("Physics", "T"));
-    // set after the metadata
-    let late = write!(V17, NoStandard, |context| {
-        context.set_document_metadata(&full())?;
-        context.document_info.insert("Author".to_owned(), TextString("Somebody".to_owned()));
-        Ok(())
+fn custom_entries_are_next_to_the_metadata() {
+    let bytes = write!(V17, NoStandard, |context| {
+        context.set_custom_info("Department", "Chemistry")?;
+        context.set_custom_info("Department", "Physics")?;
+        context.set_document_metadata(&DocumentMetadata { title: "T".into(), ..Default::default() })?;
+        context.set_custom_info("Größe / x", "ü")
     });
-    assert_eq!(error(late), MetadataError::InfoConflict("Author".into()));
+    let (info, xml) = read(&bytes.unwrap());
+    assert_eq!((info["Department"].as_str(), info["Title"].as_str(), info["Größe / x"].as_str()), ("Physics", "T", "ü"));
+    assert_eq!(info.len(), 3);
+    assert!(!xml.contains("Physics"));
+    // PDF 2.0 still has a dictionary
+    let (info, _) = read(&write!(V20, NoStandard, |context| {
+        context.set_custom_info("Department", "Physics")?;
+        context.set_document_metadata(&full())
+    })
+    .unwrap());
+    assert_eq!(info.keys().collect::<Vec<_>>(), ["CreationDate", "Department", "ModDate"]);
+}
+
+#[test]
+fn standard_entries_are_not_custom() {
+    for key in ["Title", "Author", "Subject", "Keywords", "Creator", "Producer", "CreationDate", "ModDate", "Trapped", "", "a\0"] {
+        let mut bytes = Vec::new();
+        let mut context = OutputProfile::<V17>::new().build(&mut bytes);
+        // the call fails, not `finish`
+        let result = context.set_custom_info(key, "x");
+        assert_eq!(error(result.map(|()| vec![])), MetadataError::InvalidInfoKey(key.into()));
+        context.finish().unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("/Info"), "{key}");
+    }
+    let pdfa4 = write!(V20, Pdfa4, |context| context.set_custom_info("Department", "Physics"));
+    assert_eq!(error(pdfa4), MetadataError::NoInfoDictionary);
 }
 
 #[test]

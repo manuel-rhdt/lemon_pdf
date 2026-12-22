@@ -272,10 +272,9 @@ pub struct DocumentContext<'a> {
     /// The root of the page tree. It is written when the document is finished, to the reference
     /// in the document catalog.
     page_tree: Pages,
-    /// If this map is not empty, a document information dictionary with its entries is written.
-    /// `set_document_metadata` adds the entries that say the same as the metadata when the document
-    /// is finished; an entry here that says something else is an error then.
-    pub document_info: DocumentInfo,
+    /// The entries of the information dictionary that `set_custom_info` was given. The entries of the
+    /// metadata are added when the document is finished; the dictionary is not written if it is empty.
+    document_info: DocumentInfo,
     /// The typed metadata and its XMP packet, which is written when the document is finished.
     typed_metadata: Option<(crate::metadata::DocumentMetadata, String)>,
     dangling_references: HashSet<RawIndirectReference>,
@@ -512,9 +511,9 @@ impl<'a> DocumentContext<'a> {
     /// the XMP packet `xmp`. The stream is not compressed, so that tools that do not parse PDF can
     /// find the metadata (as XMP recommends).
     ///
-    /// The packet is written as it is: that it agrees with `document_info` and identifies the
-    /// standards of the document is up to the caller. A document that has the metadata of
-    /// `set_document_metadata` cannot have a packet of the caller (an error).
+    /// The packet is written as it is: that it identifies the standards of the document
+    /// is up to the caller. The document information dictionary has nothing of it. A document that has
+    /// the metadata of `set_document_metadata` cannot have a packet of the caller (an error).
     pub fn set_metadata(&mut self, xmp: &str) -> Result<(), Error> {
         if self.typed_metadata.is_some() {
             return Err(crate::metadata::MetadataError::TwoPackets.into());
@@ -547,10 +546,8 @@ impl<'a> DocumentContext<'a> {
     /// the version and the standards allow (see `DocumentMetadata::to_info`).
     ///
     /// Both are written when the document is finished, and a second call replaces the metadata of
-    /// the first. `document_info` can have other entries. One that the metadata is about (`Title`,
-    /// `Author`, `Subject`, `Keywords`, `Creator`, `Producer`, `CreationDate` and `ModDate`) has to
-    /// have the value that the metadata gives it, or `finish` fails. The metadata cannot be
-    /// combined with a packet of `set_metadata` or `set_xmp`.
+    /// the first. Other entries of the dictionary are set with `set_custom_info`. The metadata cannot
+    /// be combined with a packet of `set_metadata` or `set_xmp`.
     pub fn set_document_metadata(&mut self, metadata: &crate::metadata::DocumentMetadata) -> Result<(), Error> {
         let has_packet = self.document_catalog.as_ref().is_some_and(|catalog| catalog.metadata.is_some());
         if has_packet {
@@ -558,6 +555,20 @@ impl<'a> DocumentContext<'a> {
         }
         let xml = metadata.to_xml(self.standards)?;
         self.typed_metadata = Some((metadata.clone(), xml));
+        Ok(())
+    }
+
+    /// Sets an entry of the document information dictionary that PDF does not define, like
+    /// `Department`. A second value for a key replaces the first. The entry is only in the
+    /// dictionary: a custom property of the XMP packet is an extension of `DocumentMetadata`.
+    ///
+    /// The keys that PDF defines are refused: `Title`, `Author`, `Subject`, `Keywords`, `Creator`,
+    /// `Producer`, `CreationDate` and `ModDate` come from `set_document_metadata`, and `Trapped` is
+    /// not a text. PDF/A-4 has no information dictionary (ISO 19005-4, 6.1.3), so that it refuses
+    /// every key.
+    pub fn set_custom_info(&mut self, key: &str, value: &str) -> Result<(), Error> {
+        crate::metadata::check_custom_info(key, self.standards)?;
+        self.document_info.insert(key.to_owned(), TextString(value.to_owned()));
         Ok(())
     }
 
@@ -918,7 +929,7 @@ impl<'a> DocumentContext<'a> {
     pub fn finish(mut self) -> Result<(), Error> {
         self.start_pdf()?;
         if let Some((metadata, xml)) = self.typed_metadata.take() {
-            metadata.merge_info(&mut self.document_info, self.version, self.standards)?;
+            self.document_info.extend(metadata.to_info(self.version, self.standards));
             self.write_metadata(&xml)?;
         }
         let document_catalog = self.write_document_catalog()?;

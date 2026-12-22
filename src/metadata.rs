@@ -26,7 +26,6 @@
 //! # }
 //! ```
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -475,8 +474,10 @@ pub enum MetadataError {
     UnsupportedProperty(String),
     /// A list or a localized text is empty, or a list has items of several types or lists.
     InvalidArray,
-    /// The entry of the information dictionary does not say the same as the metadata.
-    InfoConflict(String),
+    /// The key of the information dictionary is empty or defined by PDF, so that it is not custom.
+    InvalidInfoKey(String),
+    /// PDF/A-4 has no information dictionary.
+    NoInfoDictionary,
     /// The document has both an XMP packet of the caller and typed metadata.
     TwoPackets,
 }
@@ -495,9 +496,10 @@ impl fmt::Display for MetadataError {
                 write!(f, "{text} cannot be an extension property: it has a field of its own, or its schema (in this standard) does not have it with this type")
             }
             MetadataError::InvalidArray => write!(f, "an XMP list has to have items, all of one simple type"),
-            MetadataError::InfoConflict(key) => {
-                write!(f, "the entry {key} of the document information dictionary is not what the document metadata says")
+            MetadataError::InvalidInfoKey(key) => {
+                write!(f, "{key:?} is not a custom key of the document information dictionary (set_document_metadata writes the standard ones)")
             }
+            MetadataError::NoInfoDictionary => write!(f, "PDF/A-4 has no document information dictionary (ISO 19005-4, 6.1.3)"),
             MetadataError::TwoPackets => {
                 write!(f, "a document has either set_document_metadata or set_metadata/set_xmp, not both")
             }
@@ -534,6 +536,19 @@ fn check_name(name: &str) -> Result<(), MetadataError> {
     } else {
         Err(MetadataError::InvalidName(name.to_owned()))
     }
+}
+
+/// Whether `key` can be a custom entry of the information dictionary in a file for `standards`.
+pub(crate) fn check_custom_info(key: &str, standards: Standards) -> Result<(), MetadataError> {
+    const STANDARD: [&str; 9] = ["Title", "Author", "Subject", "Keywords", "Creator", "Producer", "CreationDate", "ModDate", "Trapped"];
+    if standards.pdfa.is_some_and(|level| level.part().is_pdf2()) {
+        return Err(MetadataError::NoInfoDictionary);
+    }
+    // a name cannot have a null character (ISO 32000-1, 7.3.5)
+    if key.is_empty() || key.contains('\0') || STANDARD.contains(&key) {
+        return Err(MetadataError::InvalidInfoKey(key.to_owned()));
+    }
+    Ok(())
 }
 
 const XMPIDQ: (&str, &str) = ("xmpidq", "http://ns.adobe.com/xmp/Identifier/qual/1.0/");
@@ -705,9 +720,19 @@ impl DocumentMetadata {
         Ok(())
     }
 
-    /// The entries of the information dictionary that say the same as the metadata, whether or
-    /// not a file of some version should have them.
-    fn all_info(&self, standards: Standards) -> BTreeMap<&'static str, String> {
+    /// The information dictionary of a file of `version` that claims `standards`.
+    ///
+    /// - Several authors or keywords are joined with commas, or with semicolons if one of them has
+    ///   a comma. PDF/A-1 has no `Author` for several authors, because it wants the
+    ///   entry to be the same as the only item of `dc:creator`. It has only the dates that are the
+    ///   same point in time as in the XMP packet: those with a time and a zone, and without a
+    ///   fraction of a second.
+    /// - PDF 2.0 has only `CreationDate` and `ModDate`; the other entries are deprecated.
+    /// - PDF/A-4 has no information dictionary (ISO 19005-4, 6.1.3).
+    pub fn to_info(&self, version: Version, standards: Standards) -> DocumentInfo {
+        if standards.pdfa.is_some_and(|level| level.part().is_pdf2()) {
+            return DocumentInfo::new();
+        }
         let text = |text: Option<&str>| text.map(xml_text);
         // PDF/A-1 compares `Author` with the only item of `dc:creator` (ISO 19005-1, 6.7.3), so
         // that several authors have no equivalent in the dictionary
@@ -726,42 +751,9 @@ impl DocumentMetadata {
             ("ModDate", date(&self.modification_date)),
         ]
         .into_iter()
-        .filter_map(|(key, value)| Some((key, value?)))
+        .filter(|(key, _)| version < Version::Pdf2_0 || matches!(*key, "CreationDate" | "ModDate"))
+        .filter_map(|(key, value)| Some((key.to_owned(), TextString(value?))))
         .collect()
-    }
-
-    /// The information dictionary of a file of `version` that claims `standards`.
-    ///
-    /// - Several authors or keywords are joined with commas, or with semicolons if one of them has
-    ///   a comma. PDF/A-1 has no `Author` for several authors, because it wants the
-    ///   entry to be the same as the only item of `dc:creator`. It has only the dates that are the
-    ///   same point in time as in the XMP packet: those with a time and a zone, and without a
-    ///   fraction of a second.
-    /// - PDF 2.0 has only `CreationDate` and `ModDate`; the other entries are deprecated.
-    /// - PDF/A-4 has no information dictionary (ISO 19005-4, 6.1.3).
-    pub fn to_info(&self, version: Version, standards: Standards) -> DocumentInfo {
-        if standards.pdfa.is_some_and(|level| level.part().is_pdf2()) {
-            return DocumentInfo::new();
-        }
-        self.all_info(standards)
-            .into_iter()
-            .filter(|(key, _)| version < Version::Pdf2_0 || matches!(*key, "CreationDate" | "ModDate"))
-            .map(|(key, value)| (key.to_owned(), TextString(value)))
-            .collect()
-    }
-
-    /// Adds the entries of `to_info` to `info`, whose own entries have to say the same as the
-    /// metadata if the metadata could have them.
-    pub(crate) fn merge_info(&self, info: &mut DocumentInfo, version: Version, standards: Standards) -> Result<(), MetadataError> {
-        const KEYS: [&str; 8] = ["Title", "Author", "Subject", "Keywords", "Creator", "Producer", "CreationDate", "ModDate"];
-        let all = self.all_info(standards);
-        for key in KEYS {
-            if info.get(key).is_some_and(|TextString(value)| all.get(key) != Some(value)) {
-                return Err(MetadataError::InfoConflict(key.to_owned()));
-            }
-        }
-        info.extend(self.to_info(version, standards));
-        Ok(())
     }
 }
 

@@ -25,7 +25,8 @@ use lemon_pdf::shading::{
 use lemon_pdf::font::encoding::{EncodingEntry, PredefinedEncoding};
 use lemon_pdf::font::Font;
 use lemon_pdf::dictionary::Dictionary;
-use lemon_pdf::object::{ByteString, Name, TextString};
+use lemon_pdf::metadata::DocumentMetadata;
+use lemon_pdf::object::{ByteString, Name};
 use lemon_pdf::stream::Stream;
 use lemon_pdf::structure_tree::{
     NumberTree, StructElem, StructParent, StructTreeRoot, StructType,
@@ -547,12 +548,8 @@ fn large_object_stream_is_flushed_by_size() {
 fn document_info_is_written_when_not_empty() {
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
-            context
-                .document_info
-                .insert("Title".to_owned(), TextString("Bücher ✓ 𝄞".to_owned()));
-            context
-                .document_info
-                .insert("Author".to_owned(), TextString("Jane (Doe)".to_owned()));
+            let metadata = DocumentMetadata { title: "Bücher ✓ 𝄞".into(), authors: vec!["Jane (Doe)".into()], ..Default::default() };
+            context.set_document_metadata(&metadata).unwrap();
         });
         let info = document.trailer.get(b"Info").unwrap().as_reference().unwrap();
         let info = document.get_dictionary(info).unwrap();
@@ -712,9 +709,7 @@ fn example_document_is_valid() {
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
             add_text_page(context, "Hello World!");
-            context
-                .document_info
-                .insert("Title".to_owned(), TextString("My Document".to_owned()));
+            context.set_document_metadata(&DocumentMetadata { title: "My Document".into(), ..Default::default() }).unwrap();
         });
         assert_eq!(document.get_pages().len(), 1);
     }

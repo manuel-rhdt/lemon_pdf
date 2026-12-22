@@ -25,7 +25,7 @@ use lemon_pdf::font::{
     encoding::{EncodingEntry, PredefinedEncoding},
     Font,
 };
-use lemon_pdf::object::TextString;
+use lemon_pdf::metadata::DocumentMetadata;
 use lemon_pdf::pagetree::Page;
 use lemon_pdf::conformance::{OutputProfile, V17};
 use lemon_pdf::Pt;
@@ -54,9 +54,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     context.add_page(page)?;
 
-    context
-        .document_info
-        .insert("Title".to_owned(), TextString("My Document".to_owned()));
+    context.set_document_metadata(&DocumentMetadata { title: "My Document".into(), ..Default::default() })?;
 
     context.finish()?;
     Ok(())

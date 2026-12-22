@@ -169,7 +169,6 @@ fn ascii85_decode(encoded: &[u8]) -> Vec<u8> {
 #[test]
 fn an_ascii_only_file_has_only_ascii_bytes() {
     use lemon_pdf::image::Image;
-    use lemon_pdf::object::TextString;
     use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
 
     for compressed in [true, false] {
@@ -179,7 +178,7 @@ fn an_ascii_only_file_has_only_ascii_bytes() {
         {
             let mut context = profile.build(&mut buffer);
             assert!(context.ascii_only() && !context.object_streams());
-            context.document_info.insert("Title".to_owned(), TextString("Grüße €".to_owned()));
+            context.set_custom_info("Größe", "Grüße €").unwrap();
             context
                 .set_metadata("<?xpacket begin=\"\u{FEFF}\" id=\"x\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\">Grüße</x:xmpmeta>")
                 .unwrap();

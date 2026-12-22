@@ -25,7 +25,7 @@ use lemon_pdf::font::encoding::{EncodingEntry, PredefinedEncoding};
 use lemon_pdf::font::Font;
 use lemon_pdf::graphics_state::FillRule;
 use lemon_pdf::mesh::{CoonsMesh, FreeFormMesh, LatticeMesh, Patch, TensorMesh, Vertex};
-use lemon_pdf::object::TextString;
+use lemon_pdf::metadata::DocumentMetadata;
 use lemon_pdf::pagetree::Page;
 use lemon_pdf::shading::{
     AxialShading, Circle, ColorStop, Gradient, Point, RadialShading, Rgb, Shading,
@@ -227,9 +227,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok(())
     })?;
     context.add_page(page)?;
-    context
-        .document_info
-        .insert("Title".to_owned(), TextString("PDF shadings".to_owned()));
+    context.set_document_metadata(&DocumentMetadata { title: "PDF shadings".into(), ..Default::default() })?;
     context.finish()?;
     Ok(())
 }
