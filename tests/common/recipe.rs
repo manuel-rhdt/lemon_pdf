@@ -3,7 +3,7 @@
 
 use std::io;
 
-use lemon_pdf::annotation::{Annotation, Destination, GoToAction, LinkAction, LinkAnnotation, UriAction};
+use lemon_pdf::annotation::{Annotation, Destination, GoToAction, LinkAction, LinkAnnotation, StructureDestination, UriAction};
 use lemon_pdf::content::{ColorOperand, Matrix};
 use lemon_pdf::color_space::LabColorSpace;
 use lemon_pdf::conformance::Feature;
@@ -513,6 +513,16 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// A destination on `page`: a structure destination for the standards that want one, which
+    /// leads to the document (the elements of the pages are not known yet).
+    fn destination(&self, page: IndirectReference<Page>) -> Destination {
+        let mut destination = Destination::new(page, (Pt(0.0), Pt(0.0)));
+        if self.structure2 {
+            destination.structure = self.document_element.map(|element| StructureDestination { element, point: None });
+        }
+        destination
+    }
+
     fn op_content(
         &mut self,
         page: &mut lemon_pdf::content::PageContext<'_, '_>,
@@ -616,7 +626,7 @@ impl Writer<'_> {
                 let rect = [pt(*x0.min(x1)), pt(*y0.min(y1)), pt(*x0.max(x1)), pt(*y0.max(y1))];
                 let action = match target {
                     Ok(uri) => LinkAction::Uri(UriAction { uri: uri.as_str().into() }),
-                    Err(index) => LinkAction::GoTo(GoToAction { destination: Destination { page: references[index % references.len()], point: (Pt(0.0), Pt(0.0)) } }),
+                    Err(index) => LinkAction::GoTo(GoToAction { destination: self.destination(references[index % references.len()]) }),
                 };
                 let mut link = LinkAnnotation::new(rect, action);
                 link.contents = Some(TextString("A link".to_owned()));
@@ -658,7 +668,7 @@ impl Writer<'_> {
                 .outline
                 .iter()
                 .enumerate()
-                .map(|(index, title)| OutlineItem::new(title.clone(), Destination { page: references[index % references.len()], point: (Pt(0.0), Pt(0.0)) }))
+                .map(|(index, title)| OutlineItem::new(title.clone(), self.destination(references[index % references.len()])))
                 .collect();
             context.set_outlines(&items)?;
         }

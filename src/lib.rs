@@ -92,10 +92,7 @@ mod tests {
         let link = Annotation::Link(LinkAnnotation::new(
             [Pt(0.0), Pt(0.0), Pt(100.0), Pt(50.0)],
             LinkAction::GoTo(GoToAction {
-                destination: Destination {
-                    page: IndirectReference::new(2, 0),
-                    point: (Pt(10.0), Pt(20.0)),
-                },
+                destination: Destination::new(IndirectReference::new(2, 0), (Pt(10.0), Pt(20.0))),
             }),
         ));
         let mut buffer = Vec::new();

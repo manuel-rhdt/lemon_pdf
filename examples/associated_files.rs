@@ -90,7 +90,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     context.set_named_destinations(vec![(
         b"chart".to_vec(),
-        Destination { page: page_ref, point: (Pt(72.0), Pt(600.0)) },
+        Destination::new(page_ref, (Pt(72.0), Pt(600.0))).with_element(figure_ref),
     )]);
 
     context.finish()?;

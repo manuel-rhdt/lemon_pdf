@@ -82,22 +82,15 @@ fn check_flavour(standard: Std) {
 }
 
 /// A recipe made to have what PDF/UA and WTPDF want of a document: tagged, with a title, a
-/// language and the title in the window; no outline and no internal links, whose destinations
-/// would have to be structure destinations.
+/// language and the title in the window.
 fn accessible(mut recipe: Recipe) -> Recipe {
     recipe.tagged = true;
     recipe.display_title = true;
     recipe.meta.title.get_or_insert_with(|| "Title".to_owned());
     recipe.meta.language.get_or_insert_with(|| "en".to_owned());
-    recipe.outline.clear();
-    for page in &mut recipe.pages {
-        for op in page {
-            if let common::recipe::Op::Link { target, .. } = op {
-                if target.is_err() {
-                    *target = Ok("https://example.com/".to_owned());
-                }
-            }
-        }
+    // text for people has no characters of the private use areas (ISO 14289-2, 8.6)
+    for title in &mut recipe.outline {
+        title.retain(|c| !matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}'));
     }
     recipe
 }
