@@ -82,22 +82,15 @@ fn check_flavour(standard: Std) {
 }
 
 /// A recipe made to have what PDF/UA and WTPDF want of a document: tagged, with a title, a
-/// language and the title in the window; no outline and no internal links, whose destinations
-/// would have to be structure destinations.
+/// language and the title in the window.
 fn accessible(mut recipe: Recipe) -> Recipe {
     recipe.tagged = true;
     recipe.display_title = true;
     recipe.meta.title.get_or_insert_with(|| "Title".to_owned());
     recipe.meta.language.get_or_insert_with(|| "en".to_owned());
-    recipe.outline.clear();
-    for page in &mut recipe.pages {
-        for op in page {
-            if let common::recipe::Op::Link { target, .. } = op {
-                if target.is_err() {
-                    *target = Ok("https://example.com/".to_owned());
-                }
-            }
-        }
+    // text for people has no characters of the private use areas (ISO 14289-2, 8.6)
+    for title in &mut recipe.outline {
+        title.retain(|c| !matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}'));
     }
     recipe
 }
@@ -471,4 +464,83 @@ fn a_pdfa3a_document_with_associated_files_conforms() {
     std::fs::write(&path, &bytes).unwrap();
     let verdicts = verapdf::validate(&lib, "3a", std::slice::from_ref(&path));
     assert!(verdicts[0].passed, "PDF/A-3a: {:?}\nfile: {}", verdicts[0].failures, path.display());
+}
+
+/// The content of a transparency group that belongs to the structure: a paragraph with text on the
+/// page and in the form, which has a key of its own in the parent tree.
+#[test]
+fn a_tagged_form_conforms() {
+    use lemon_pdf::conformance::standard::Pdfua1;
+    use lemon_pdf::conformance::{OutputProfile, V17};
+    use lemon_pdf::form::TransparencyGroup;
+    use lemon_pdf::image::ColorSpace;
+    use lemon_pdf::metadata::DocumentMetadata;
+    use lemon_pdf::object::{Name, TextString};
+    use lemon_pdf::structure_tree::{
+        MarkedContentReference, NumberTree, ParentTreeEntry, StructElem, StructKid, StructParent, StructTreeRoot, StructType,
+    };
+    use lemon_pdf::content::PageContext;
+    use lemon_pdf::{Page, Pt};
+
+    fn square(context: &mut PageContext<'_, '_>, x: f64) -> std::io::Result<()> {
+        context.content.begin_structure_content(&Name::from("Figure"), 0)?;
+        context.content.rect(Pt(x), Pt(10.0), Pt(20.0), Pt(20.0))?;
+        context.content.fill_path()?;
+        context.content.end_marked_content()
+    }
+
+    let mut bytes = Vec::new();
+    {
+        let mut context = OutputProfile::<V17, Pdfua1>::new().build(&mut bytes);
+        context
+            .set_document_metadata(&DocumentMetadata { title: "Squares".into(), languages: vec!["en".to_owned()], ..Default::default() })
+            .unwrap();
+        context.set_lang("en");
+        context.set_display_doc_title(true);
+        let root_ref = context.create_reference::<StructTreeRoot>();
+        let doc_ref = context.create_reference::<StructElem>();
+        let figure_ref = context.create_reference::<StructElem>();
+        let page_ref = context.create_reference::<Page>();
+        let bbox = [Pt(0.0), Pt(0.0), Pt(100.0), Pt(100.0)];
+        let group = TransparencyGroup::new(ColorSpace::DeviceRGB);
+        let form = context.write_tagged_form(bbox, Some(group), 1, |form| square(form, 40.0)).unwrap();
+        let mut page = Page::new();
+        page.struct_parents = Some(0);
+        page.add_content(&mut context, |page| {
+            square(page, 10.0)?;
+            let key = page.resources.add_xobject(form);
+            page.content.paint_xobject(&key)
+        })
+        .unwrap();
+        context.add_reserved_page(page_ref, page).unwrap();
+        let mut figure = StructElem::new(StructType::Figure, StructParent::Elem(doc_ref));
+        figure.pg = Some(page_ref);
+        figure.alt = Some(TextString("Two squares".to_owned()));
+        figure.k = vec![
+            StructKid::Mcid(0),
+            StructKid::MarkedContent(MarkedContentReference { pg: None, stm: Some(form), mcid: 0 }),
+        ];
+        context.write_reserved_object(figure_ref, figure).unwrap();
+        let mut doc = StructElem::new(StructType::Document, StructParent::Root(root_ref));
+        doc.k.push(StructKid::Elem(figure_ref));
+        context.write_reserved_object(doc_ref, doc).unwrap();
+        let mut parent_tree = NumberTree::default();
+        parent_tree.nums.insert(0, ParentTreeEntry::Page(vec![Some(figure_ref)]));
+        parent_tree.nums.insert(1, ParentTreeEntry::Page(vec![Some(figure_ref)]));
+        context.write_reserved_object(root_ref, StructTreeRoot::new(vec![doc_ref], parent_tree, 2)).unwrap();
+        context.set_struct_tree_root(root_ref);
+        context.set_marked(true);
+        context.finish().unwrap();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("/StructParents 1") && text.contains("/Stm "));
+
+    let Some(lib) = verapdf::lib() else {
+        eprintln!("skipped: VERAPDF_LIB is not set (see tools/fetch_verapdf.sh)");
+        return;
+    };
+    let path = dir().join("tagged_form.pdf");
+    std::fs::write(&path, &bytes).unwrap();
+    let verdicts = verapdf::validate(&lib, "ua1", std::slice::from_ref(&path));
+    assert!(verdicts[0].passed, "PDF/UA-1: {:?}\nfile: {}", verdicts[0].failures, path.display());
 }

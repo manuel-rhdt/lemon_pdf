@@ -359,6 +359,9 @@ pub enum Feature {
     StructureTypes2,
     /// Structure element references: the `/Ref` entry of a structure element (PDF 2.0).
     StructureReferences,
+    /// Destinations that lead to a structure element: the `/SD` entry of an action or of a named
+    /// destination (PDF 2.0).
+    StructureDestinations,
     /// The `/AFRelationship` values that PDF 2.0 adds to the ones of PDF/A-3: `EncryptedPayload`,
     /// `FormData` and `Schema`.
     AfRelationshipPdf2,
@@ -381,6 +384,7 @@ impl Feature {
             Feature::StructureNamespaces => "a structure namespace",
             Feature::StructureTypes2 => "a structure type of PDF 2.0",
             Feature::StructureReferences => "structure element references",
+            Feature::StructureDestinations => "a structure destination",
             Feature::AfRelationshipPdf2 => "the associated file relationship EncryptedPayload, FormData or Schema",
         }
     }
@@ -400,6 +404,7 @@ impl Feature {
             | Feature::StructureNamespaces
             | Feature::StructureTypes2
             | Feature::StructureReferences
+            | Feature::StructureDestinations
             | Feature::AfRelationshipPdf2 => Version::Pdf2_0,
         }
     }

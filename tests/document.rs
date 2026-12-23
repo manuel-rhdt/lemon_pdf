@@ -1292,7 +1292,7 @@ fn outline_is_a_linked_tree() {
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
             let pages: Vec<_> = (0..2).map(|_| context.create_reference()).collect();
-            let dest = |page: usize| Destination { page: pages[page], point: (Pt(0.0), Pt(700.0)) };
+            let dest = |page: usize| Destination::new(pages[page], (Pt(0.0), Pt(700.0)));
             let mut chapter = OutlineItem::new("Chapter ä", dest(0));
             chapter.children = vec![OutlineItem::new("Section 1", dest(0)), OutlineItem::new("Section 2", dest(1))];
             let mut closed = OutlineItem::new("Appendix", dest(1));
@@ -1344,7 +1344,7 @@ fn named_destinations_are_a_sorted_name_tree() {
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
             let page = context.create_reference();
-            let at = |y: f64| Destination { page, point: (Pt(0.0), Pt(y)) };
+            let at = |y: f64| Destination::new(page, (Pt(0.0), Pt(y)));
             // given out of order, and `b` twice: the last one counts
             context.set_named_destinations(vec![
                 (b"b".to_vec(), at(1.0)),

@@ -74,6 +74,9 @@ pub struct FormDict {
     pub matrix: Option<Matrix>,
     pub resources: ResourceDictionary,
     pub group: Option<TransparencyGroup>,
+    /// The key in the parent tree of the marked content of the form that belongs to structure
+    /// elements (`/StructParents`), see `DocumentContext::write_tagged_form`.
+    pub struct_parents: Option<i64>,
 }
 
 /// A form XObject.

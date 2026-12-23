@@ -171,7 +171,7 @@ fn associated_files_of_figures_and_a_document_coexist_with_destinations() {
 
             // the named destinations first: registering files afterwards has to keep them
             let page_ref = context.create_reference();
-            let at = Destination { page: page_ref, point: (Pt(0.0), Pt(0.0)) };
+            let at = Destination::new(page_ref, (Pt(0.0), Pt(0.0)));
             context.set_named_destinations(vec![(b"fig-a".to_vec(), at.clone()), (b"fig-b".to_vec(), at)]);
 
             let data_a = context
@@ -385,6 +385,7 @@ fn a_native_mathml_subtree_with_namespaces_round_trips() {
                 .k
                 .push(StructKid::MarkedContent(lemon_pdf::structure_tree::MarkedContentReference {
                     pg: Some(page_refs[1]),
+                    stm: None,
                     mcid: 0,
                 }));
             let mut attributes = AttributeObject::namespaced(mathml);
@@ -537,6 +538,7 @@ fn the_new_features_need_their_version_and_standard() {
         Feature::StructureNamespaces,
         Feature::StructureTypes2,
         Feature::StructureReferences,
+        Feature::StructureDestinations,
     ] {
         assert!(!v17.allows(feature), "{feature:?} in PDF 1.7");
         assert!(v20.allows(feature), "{feature:?} in PDF 2.0");
@@ -690,4 +692,82 @@ fn a_pdf2_file_has_the_header_and_nothing_of_pdf2_in_older_ones() {
             String::from_utf8_lossy(needle)
         );
     }
+}
+
+/// Structure destinations are next to the page destinations in an action of an outline item, in a
+/// link and in the dictionary of a named destination, and lead to the element.
+#[test]
+fn structure_destinations_are_next_to_the_page_destinations() {
+    use lemon_pdf::annotation::{Annotation, GoToAction, LinkAction, LinkAnnotation};
+    use lemon_pdf::outline::OutlineItem;
+
+    for object_streams in [false, true] {
+        let (_, document) = build_v20(object_streams, |context| {
+            let root_ref = context.create_reference::<StructTreeRoot>();
+            let doc_ref = context.create_reference::<StructElem>();
+            let heading_ref = context.create_reference::<StructElem>();
+            let page_ref = marked_page(context, "H1", 0, 0);
+            let destination = Destination::new(page_ref, (Pt(10.0), Pt(30.0))).with_element(heading_ref);
+
+            // the element is written after everything that refers to it
+            let mut page = Page::new();
+            let action = LinkAction::GoTo(GoToAction { destination: destination.clone() });
+            let link = LinkAnnotation::new([Pt(0.0), Pt(0.0), Pt(9.0), Pt(9.0)], action);
+            page.add_annotation(context, Annotation::Link(link)).unwrap();
+            context.add_page(page).unwrap();
+            context.set_outlines(&[OutlineItem::new("Heading", destination.clone())]).unwrap();
+            context.set_named_destinations(vec![(b"heading".to_vec(), destination)]);
+
+            let mut heading = StructElem::new(StructType::H1, StructParent::Elem(doc_ref));
+            heading.pg = Some(page_ref);
+            heading.k.push(StructKid::Mcid(0));
+            context.write_reserved_object(heading_ref, heading).unwrap();
+            let mut element = StructElem::new(StructType::Document, StructParent::Root(root_ref));
+            element.k.push(StructKid::Elem(heading_ref));
+            context.write_reserved_object(doc_ref, element).unwrap();
+            let mut parent_tree = NumberTree::default();
+            parent_tree.nums.insert(0, ParentTreeEntry::Page(vec![Some(heading_ref)]));
+            context.write_reserved_object(root_ref, StructTreeRoot::new(vec![doc_ref], parent_tree, 1)).unwrap();
+            context.set_struct_tree_root(root_ref);
+            context.set_marked(true);
+        });
+
+        let follow = |object: &lopdf::Object| document.dereference(object).unwrap().1.clone();
+        let entry = |object: &lopdf::Object, key: &[u8]| follow(follow(object).as_dict().unwrap().get(key).unwrap());
+        let check = |target: &lopdf::Object| {
+            let page = entry(target, b"D").as_array().unwrap().clone();
+            let element = entry(target, b"SD").as_array().unwrap().clone();
+            assert_eq!(entry(&page[0], b"Type").as_name().unwrap(), b"Page");
+            assert_eq!(entry(&element[0], b"S").as_name().unwrap(), b"H1");
+            assert_eq!(page[1..], element[1..]);
+        };
+        let catalog = lopdf::Object::Dictionary(document.catalog().unwrap().clone());
+        let item = entry(&entry(&catalog, b"Outlines"), b"First");
+        assert!(item.as_dict().unwrap().get(b"Dest").is_err());
+        check(&entry(&item, b"A"));
+        let names = entry(&entry(&entry(&catalog, b"Names"), b"Dests"), b"Names");
+        check(&follow(&names.as_array().unwrap()[1]));
+        let link_page = lopdf::Object::Reference(document.get_pages()[&2]);
+        check(&entry(&entry(&link_page, b"Annots").as_array().unwrap()[0], b"A"));
+    }
+}
+
+#[test]
+fn structure_destinations_need_pdf_2() {
+    use lemon_pdf::outline::OutlineItem;
+
+    let refused = |error: std::io::Error| {
+        let error = conformance_error(&error).expect("an error of the profile");
+        assert!(matches!(error, ConformanceError::Version { feature: Feature::StructureDestinations, .. }), "{error:?}");
+    };
+    let mut context = OutputProfile::<V17>::new().build(Vec::new());
+    let page = context.create_reference();
+    let destination = Destination::new(page, (Pt(0.0), Pt(0.0))).with_element(context.create_reference());
+    refused(context.set_outlines(&[OutlineItem::new("Heading", destination.clone())]).unwrap_err());
+
+    let mut context = OutputProfile::<V17>::new().build(Vec::new());
+    let page = context.create_reference();
+    context.add_reserved_page(page, Page::new()).unwrap();
+    context.set_named_destinations(vec![(b"heading".to_vec(), Destination { page, ..destination })]);
+    refused(context.finish().unwrap_err());
 }

@@ -19,6 +19,7 @@ use std::io::Error;
 use lemon_pdf_derive::{PdfDictionary, PdfFormat};
 use crate as lemon_pdf;
 
+use crate::annotation::GoToAction;
 use crate::crossref::CrossRef;
 use crate::file_spec::{
     AssociatedFileOptions, AssociatedFileRef, EmbeddedFileDict, EmbeddedFileParams, EmbeddedFileRef, FileSpec,
@@ -592,6 +593,13 @@ impl<'a> DocumentContext<'a> {
         for (index, item) in items.iter().enumerate() {
             let (first, last, descendants) = self.write_outline_level(&item.children, references[index])?;
             visible += 1 + if item.open { descendants } else { 0 };
+            // only an action has both the page and the structure element
+            let destination = item.destination.clone();
+            let (dest, action) = if destination.structure.is_some() {
+                (None, Some(GoToAction { destination }))
+            } else {
+                (Some(destination), None)
+            };
             let entry = OutlineEntry {
                 title: TextString(item.title.clone()),
                 parent,
@@ -600,7 +608,8 @@ impl<'a> DocumentContext<'a> {
                 first,
                 last,
                 count: (descendants > 0).then(|| if item.open { descendants } else { -descendants }),
-                dest: item.destination.clone(),
+                dest,
+                a: action,
             };
             self.write_reserved_object(references[index], entry)?;
         }
@@ -739,7 +748,8 @@ impl<'a> DocumentContext<'a> {
     /// Sets the named destinations of the document (`/Names /Dests` of the catalog): a viewer
     /// that opens `document.pdf#name` jumps to the destination called `name`. The names are byte
     /// strings; if one is given more than once, the last destination counts. The pages that the
-    /// destinations refer to may not be written yet.
+    /// destinations refer to may not be written yet, and neither the structure elements. Structure
+    /// destinations need PDF 2.0, which is checked when the document is finished.
     pub fn set_named_destinations(
         &mut self,
         destinations: impl IntoIterator<Item = (Vec<u8>, crate::annotation::Destination)>,

@@ -143,6 +143,11 @@ names of a namespace: the caller supplies the roles and attributes that the name
 defines. The structure tree root can have an `IDTree` (the `ID` of elements to the elements)
 and elements can refer to other elements (`StructElem::references`, `/Ref`).
 
+A `Destination` is a point on a page. `Destination::with_element` makes it a structure
+destination, which leads to a structure element as well (PDF 2.0; PDF/UA-2 and WTPDF 1.0 want it
+of every destination within the document). Links, named destinations and outline items take the
+same type and have both: `/D` for software that only knows pages, and `/SD`.
+
 ## Fonts
 
 The standard 14 fonts need no embedding. Any other font is embedded with

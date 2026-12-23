@@ -7,7 +7,7 @@
 use crate as lemon_pdf;
 use lemon_pdf_derive::PdfFormat;
 
-use crate::annotation::Destination;
+use crate::annotation::{Destination, GoToAction};
 use crate::object::{IndirectReference, TextString};
 
 /// An item of the document outline, as the caller describes it.
@@ -57,5 +57,9 @@ pub struct OutlineEntry {
     /// The number of visible descendants; negative if the item is closed (its descendants are
     /// hidden). Omitted for items without children.
     pub count: Option<i64>,
-    pub dest: Destination,
+    /// The destination, if it is only a page.
+    pub dest: Option<Destination>,
+    /// The action that jumps to a structure destination, which `/Dest` has no place for next to
+    /// the page (PDF 2.0). An item has a destination or an action, not both.
+    pub a: Option<GoToAction>,
 }
