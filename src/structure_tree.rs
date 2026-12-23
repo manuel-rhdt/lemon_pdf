@@ -23,6 +23,7 @@ use lemon_pdf_derive::PdfFormat;
 use crate::annotation::Annotation;
 use crate::conformance::Feature;
 use crate::file_spec::AssociatedFileRef;
+use crate::form::FormReference;
 use crate::object::{ByteString, Formatter, IndirectReference, Name, PdfFormat, TextString};
 use crate::Page;
 
@@ -32,7 +33,7 @@ use crate::Page;
 pub struct StructTreeRoot {
     /// The top-level structure elements (usually a single `Document` element).
     pub k: Vec<IndirectReference<StructElem>>,
-    /// Maps the `StructParents` key of every page and the `StructParent` key of every annotation
+    /// Maps the `StructParents` key of every page and form XObject and the `StructParent` key of every annotation
     /// to the structure element(s) that own its content.
     pub parent_tree: NumberTree<ParentTreeEntry>,
     /// The next unused key in the parent tree.
@@ -118,8 +119,8 @@ impl<T: PdfFormat> PdfFormat for NumberTree<T> {
 /// The value of an entry of the parent tree.
 #[derive(Debug, Clone, PartialEq, PdfFormat)]
 pub enum ParentTreeEntry {
-    /// The entry of a page: the structure element of every marked-content sequence of the page,
-    /// indexed by its MCID. `None` for MCIDs that are not used.
+    /// The entry of a page or of a form XObject with `StructParents`: the structure element of every
+    /// marked-content sequence in its content stream, indexed by its MCID. `None` for MCIDs that are not used.
     Page(Vec<Option<IndirectReference<StructElem>>>),
     /// The entry of an object (annotation) that is the content of a structure element.
     Object(IndirectReference<StructElem>),
@@ -431,6 +432,10 @@ pub enum StructKid {
 pub struct MarkedContentReference {
     /// The page of the marked content (default: the `Pg` of the parent element).
     pub pg: Option<IndirectReference<Page>>,
+    /// The form XObject whose content stream has the marked content, if it is not the one of the
+    /// page. The form has to be written with
+    /// [`write_tagged_form`](crate::DocumentContext::write_tagged_form).
+    pub stm: Option<FormReference>,
     #[rename("MCID")]
     pub mcid: i64,
 }
@@ -632,6 +637,7 @@ mod tests {
             StructKid::Mcid(0),
             StructKid::MarkedContent(MarkedContentReference {
                 pg: Some(IndirectReference::new(6, 0)),
+                stm: None,
                 mcid: 3,
             }),
         ];

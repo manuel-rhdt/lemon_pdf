@@ -512,6 +512,35 @@ impl<'doc> DocumentContext<'doc> {
         group: Option<TransparencyGroup>,
         content: impl FnOnce(&mut PageContext<'_, 'doc>) -> Result<()>,
     ) -> Result<IndirectReference<FormXObject>> {
+        self.write_form_object(bbox, group, None, content)
+    }
+
+    /// Writes a form XObject like [`write_form`](Self::write_form) whose marked content belongs to
+    /// structure elements. `struct_parents` is its key in the parent tree, whose entry is a
+    /// [`ParentTreeEntry::Page`](crate::structure_tree::ParentTreeEntry::Page). The elements refer to
+    /// the content with a
+    /// [`MarkedContentReference`](crate::structure_tree::MarkedContentReference) that names the form.
+    ///
+    /// The identifiers of the marked content count from 0 in every form. Such a form may be painted
+    /// only once in the document, and not inside marked content that is an artifact or that belongs
+    /// to a structure element itself (ISO 32000-2, 14.7.5).
+    pub fn write_tagged_form(
+        &mut self,
+        bbox: [Pt; 4],
+        group: Option<TransparencyGroup>,
+        struct_parents: i64,
+        content: impl FnOnce(&mut PageContext<'_, 'doc>) -> Result<()>,
+    ) -> Result<IndirectReference<FormXObject>> {
+        self.write_form_object(bbox, group, Some(struct_parents), content)
+    }
+
+    fn write_form_object(
+        &mut self,
+        bbox: [Pt; 4],
+        group: Option<TransparencyGroup>,
+        struct_parents: Option<i64>,
+        content: impl FnOnce(&mut PageContext<'_, 'doc>) -> Result<()>,
+    ) -> Result<IndirectReference<FormXObject>> {
         if group.is_some() {
             self.require(crate::conformance::Feature::Transparency)?;
         }
@@ -523,6 +552,7 @@ impl<'doc> DocumentContext<'doc> {
             matrix: None,
             resources: resources.into_dictionary(self)?,
             group,
+            struct_parents,
         };
         self.write_object(Stream::from_encoder(dict, content.into_encoder())?)
     }

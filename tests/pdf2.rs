@@ -385,6 +385,7 @@ fn a_native_mathml_subtree_with_namespaces_round_trips() {
                 .k
                 .push(StructKid::MarkedContent(lemon_pdf::structure_tree::MarkedContentReference {
                     pg: Some(page_refs[1]),
+                    stm: None,
                     mcid: 0,
                 }));
             let mut attributes = AttributeObject::namespaced(mathml);
