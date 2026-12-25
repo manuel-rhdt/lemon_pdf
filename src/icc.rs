@@ -308,6 +308,46 @@ pub fn inspect_profile(profile: &[u8]) -> Result<ProfileInfo, &'static str> {
     Ok(ProfileInfo { components, major_version, class })
 }
 
+/// The name of an ICC profile for people (its `desc` tag, like `Coated FOGRA39 (ISO 12647-2:2004)`): in
+/// English if a profile of version 4 has it in several languages. `None` if there is none that can be read.
+pub fn profile_description(profile: &[u8]) -> Option<String> {
+    let u32_at = |bytes: &[u8], at: usize| -> Option<usize> {
+        let bytes = bytes.get(at..at.checked_add(4)?)?;
+        Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
+    };
+    let slice = |bytes: &'_ [u8], at: usize, length: usize| -> Option<std::ops::Range<usize>> {
+        let end = at.checked_add(length)?;
+        (end <= bytes.len()).then_some(at..end)
+    };
+    // (the number of tags is what the profile says: no more than fit are looked at)
+    let tags = u32_at(profile, 128)?.min(profile.len() / 12);
+    let entry = (0..tags).map(|tag| 132 + 12 * tag).find(|&at| profile.get(at..at + 4) == Some(b"desc"))?;
+    let tag = &profile[slice(profile, u32_at(profile, entry + 4)?, u32_at(profile, entry + 8)?)?];
+    let text = match tag.get(..4)? {
+        // version 2: the length and the bytes, with a null at the end
+        b"desc" => {
+            let bytes = &tag[slice(tag, 12, u32_at(tag, 8)?)?];
+            bytes.iter().take_while(|&&byte| byte != 0).map(|&byte| char::from(byte)).collect::<String>()
+        }
+        // version 4: records of a language, a country, and the length and the place of a text in UTF-16
+        b"mluc" => {
+            let (records, size) = (u32_at(tag, 8)?, u32_at(tag, 12)?);
+            if size < 12 {
+                return None;
+            }
+            let record = |index: usize| slice(tag, index.checked_mul(size)?.checked_add(16)?, 12).map(|range| &tag[range]);
+            let records = || (0..records.min(tag.len() / 12)).map_while(record);
+            let record = records().find(|record| &record[..2] == b"en").or_else(|| records().next())?;
+            let bytes = &tag[slice(tag, u32_at(record, 8)?, u32_at(record, 4)?)?];
+            let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect();
+            String::from_utf16_lossy(&units).trim_end_matches('\0').to_owned()
+        }
+        _ => return None,
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,6 +378,40 @@ mod tests {
             .collect();
         assert!(values.windows(2).all(|pair| pair[0] <= pair[1]));
         assert_eq!((values[0], values[1023]), (0, 65535));
+    }
+
+    #[test]
+    fn profiles_have_a_description() {
+        assert_eq!(profile_description(&srgb_profile()).as_deref(), Some("sRGB IEC61966-2.1"));
+        assert_eq!(profile_description(&display_p3_profile()).as_deref(), Some("Display P3"));
+
+        // English is preferred, and the text can be anything that UTF-16 can write
+        let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+        let (german, english) = (utf16("Gestrichen"), utf16("Coated – ü"));
+        let mut tag = b"mluc\0\0\0\0\0\0\0\x02\0\0\0\x0c".to_vec();
+        for (language, text, at) in [(b"deDE", &german, 40), (b"enUS", &english, 40 + german.len())] {
+            tag.extend(language);
+            tag.extend((text.len() as u32).to_be_bytes());
+            tag.extend((at as u32).to_be_bytes());
+        }
+        tag.extend(german.iter().chain(&english));
+        let mut profile = vec![0; 128];
+        profile.extend([0, 0, 0, 1]);
+        profile.extend(b"desc");
+        profile.extend(144u32.to_be_bytes());
+        profile.extend((tag.len() as u32).to_be_bytes());
+        profile.extend(&tag);
+        assert_eq!(profile_description(&profile).as_deref(), Some("Coated – ü"));
+
+        // a profile that is cut off or that lies about its sizes has none
+        for length in 0..profile.len() {
+            assert_eq!(profile_description(&profile[..length]), None);
+        }
+        for at in 128..184 {
+            let mut broken = profile.clone();
+            broken[at] = 0xff;
+            let _ = profile_description(&broken);
+        }
     }
 
     #[test]

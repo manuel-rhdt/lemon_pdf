@@ -1492,8 +1492,11 @@ fn the_output_intent_says_what_the_device_colours_are() {
         assert_eq!(context.output_color_space(), None);
         context.add_output_intent(intent(4)).unwrap();
         assert_eq!(context.output_color_space(), Some(ColorSpace::DeviceCMYK));
+        assert!(context.is_output_profile(&[0; 128]));
+        assert!(!context.is_output_profile(&[0; 127]));
         // the first one is the one of the document
-        context.add_output_intent(intent(3)).unwrap();
+        context.add_output_intent(OutputIntentDesc { profile: vec![1; 128], ..intent(3) }).unwrap();
+        assert!(!context.is_output_profile(&[1; 128]));
         assert_eq!(context.output_color_space(), Some(ColorSpace::DeviceCMYK));
     });
 }

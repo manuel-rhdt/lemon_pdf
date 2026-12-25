@@ -277,8 +277,8 @@ pub struct DocumentContext<'a> {
     /// The typed metadata and its XMP packet, which is written when the document is finished.
     typed_metadata: Option<(crate::metadata::DocumentMetadata, String)>,
     dangling_references: HashSet<RawIndirectReference>,
-    /// The device colour space of the profile of the first output intent.
-    output_color_space: Option<ColorSpace>,
+    /// The device colour space and the ICC profile of the first output intent.
+    output_profile: Option<(ColorSpace, Vec<u8>)>,
     /// The ICC profiles that were written, by the key that `icc_color_space` was given.
     icc_profiles: std::collections::HashMap<String, IndirectReference<Stream<IccProfileDict>>>,
     /// Whether the header is written, which fixes how the file is encoded.
@@ -319,7 +319,7 @@ impl<'a> DocumentContext<'a> {
             page_tree: Pages::new(),
             typed_metadata: None,
             dangling_references: Default::default(),
-            output_color_space: None,
+            output_profile: None,
             icc_profiles: Default::default(),
             header_written: false,
             // what `OutputProfile` makes of the version, unless `new` says otherwise
@@ -827,6 +827,7 @@ impl<'a> DocumentContext<'a> {
                 ))
             }
         };
+        let bytes = intent.profile.clone();
         let profile = self.write_icc_profile(intent.profile, intent.components)?;
         let output_intent = self.write_object(OutputIntent {
             subtype: intent.subtype,
@@ -838,7 +839,7 @@ impl<'a> DocumentContext<'a> {
         if let Some(catalog) = self.document_catalog.as_mut() {
             catalog.output_intents.push(output_intent);
         }
-        self.output_color_space.get_or_insert(color_space);
+        self.output_profile.get_or_insert((color_space, bytes));
         Ok(())
     }
 
@@ -846,7 +847,16 @@ impl<'a> DocumentContext<'a> {
     /// one, if there are several), or `None` if the document has none yet. It is the space to
     /// composite transparency in: PDF/X does not allow `DeviceRGB` groups in a document for CMYK.
     pub fn output_color_space(&self) -> Option<ColorSpace> {
-        self.output_color_space
+        self.output_profile.as_ref().map(|&(space, _)| space)
+    }
+
+    /// Whether `profile` is the ICC profile of the output intent of the document (that of the first
+    /// one, if there are several). An object with this profile has the colours of the device, and in a
+    /// document for CMYK it should be written with those (`DeviceCMYK`) and not with the profile: PDF/X-4
+    /// does not allow that, and a conversion from the profile to itself can change the inks (a black that
+    /// is only the black ink becomes one of all four).
+    pub fn is_output_profile(&self, profile: &[u8]) -> bool {
+        self.output_profile.as_ref().is_some_and(|(_, bytes)| bytes == profile)
     }
 
     /// Sets how viewers show the document when it is opened (`/PageMode`), for example with the
