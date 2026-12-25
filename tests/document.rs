@@ -1563,8 +1563,8 @@ fn lab_colors_use_a_named_color_space() {
         let content = String::from_utf8(document.get_page_content(page)).unwrap();
         let content: Vec<&str> = content.split_whitespace().collect();
         let operations = content.join(" ");
-        assert!(operations.contains("/CS0 cs 54 106.5 40 sc"), "{operations}");
-        assert!(operations.contains("/CS0 CS 10 -20 30 SC"), "{operations}");
+        assert!(operations.contains("/CS0 cs 54 106.5 40 scn"), "{operations}");
+        assert!(operations.contains("/CS0 CS 10 -20 30 SCN"), "{operations}");
         let (resources, _) = document.get_page_resources(page).unwrap();
         let spaces = resources.unwrap().get(b"ColorSpace").unwrap().as_dict().unwrap();
         let space = spaces.get(b"CS0").unwrap().as_array().unwrap();
@@ -1572,6 +1572,70 @@ fn lab_colors_use_a_named_color_space() {
         let parameters = space[1].as_dict().unwrap();
         assert_eq!(parameters.get(b"WhitePoint").unwrap().as_array().unwrap().len(), 3);
         assert_eq!(parameters.get(b"Range").unwrap().as_array().unwrap().len(), 4);
+    }
+}
+
+#[test]
+fn a_registration_colour_is_a_separation_of_all_inks() {
+    use lemon_pdf::color_space::SeparationColorSpace;
+    use lemon_pdf::shading::{Cmyk, Gray};
+
+    for &mode in &MODES {
+        let (_, document) = build_and_load(mode, |context| {
+            let mut page = Page::new();
+            page.add_content(context, |page| {
+                let inks = page.resources.add_color_space(SeparationColorSpace::registration(Cmyk(1.0, 1.0, 1.0, 1.0)));
+                let gray = page.resources.add_color_space(SeparationColorSpace::new("Dark Gray", Gray(0.25)));
+                page.content.set_stroke_color(ColorOperand::Space(&inks, &[1.0]))?;
+                page.content.set_fill_color(ColorOperand::Space(&gray, &[0.5]))
+            })
+            .unwrap();
+            context.add_page(page).unwrap();
+        });
+        let page = document.get_pages().values().next().copied().unwrap();
+        let content = String::from_utf8(document.get_page_content(page)).unwrap();
+        assert_eq!(content.split_whitespace().collect::<Vec<_>>().join(" "), "/CS0 CS 1 SCN /CS1 cs 0.5 scn");
+        let (resources, _) = document.get_page_resources(page).unwrap();
+        let spaces = resources.unwrap().get(b"ColorSpace").unwrap().as_dict().unwrap();
+        let expected: [(&[u8], &[u8], &[u8], Vec<f32>, Vec<f32>); 2] = [
+            (b"CS0", b"All", b"DeviceCMYK", vec![0.0; 4], vec![1.0; 4]),
+            (b"CS1", b"Dark Gray", b"DeviceGray", vec![1.0], vec![0.25]),
+        ];
+        for (key, name, alternate, none, full) in expected {
+            let space = spaces.get(key).unwrap().as_array().unwrap();
+            assert_eq!(space.len(), 4);
+            assert_eq!(space[0].as_name().unwrap(), b"Separation");
+            assert_eq!(space[1].as_name().unwrap(), name);
+            assert_eq!(space[2].as_name().unwrap(), alternate);
+            let function = space[3].as_dict().unwrap();
+            assert_eq!(function.get(b"FunctionType").unwrap().as_i64().unwrap(), 2);
+            let components = |key| -> Vec<f32> {
+                function.get(key).unwrap().as_array().unwrap().iter().map(|value| value.as_float().unwrap()).collect()
+            };
+            assert_eq!((components(b"C0"), components(b"C1")), (none, full));
+        }
+    }
+}
+
+#[test]
+fn a_page_has_a_bleed_and_a_trim_box_only_if_they_are_set() {
+    for &mode in &MODES {
+        let (_, document) = build_and_load(mode, |context| {
+            context.add_page(Page::new()).unwrap();
+            let mut page = Page::new();
+            page.media_box = [-20.0, -20.0, 120.0, 220.0].map(Pt);
+            page.bleed_box = Some([-8.5, -8.5, 108.5, 208.5].map(Pt));
+            page.trim_box = Some([0.0, 0.0, 100.0, 200.0].map(Pt));
+            context.add_page(page).unwrap();
+        });
+        let pages: Vec<_> = document.get_pages().values().map(|&page| document.get_dictionary(page).unwrap()).collect();
+        assert!(!pages[0].has(b"BleedBox") && !pages[0].has(b"TrimBox"));
+        let numbers = |key| -> Vec<f32> {
+            pages[1].get(key).unwrap().as_array().unwrap().iter().map(|value| value.as_float().unwrap()).collect()
+        };
+        assert_eq!(numbers(b"MediaBox"), [-20.0, -20.0, 120.0, 220.0]);
+        assert_eq!(numbers(b"BleedBox"), [-8.5, -8.5, 108.5, 208.5]);
+        assert_eq!(numbers(b"TrimBox"), [0.0, 0.0, 100.0, 200.0]);
     }
 }
 
@@ -1609,8 +1673,8 @@ fn color_spaces_of_every_kind_are_resources() {
         let page = document.get_pages().values().next().copied().unwrap();
         let content = String::from_utf8(document.get_page_content(page)).unwrap();
         let content = content.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(content.contains("/CS2 cs 1 0.25 0 sc"), "{}", content);
-        assert!(content.contains("/CS1 CS 0.5 0.5 0.5 SC"), "{}", content);
+        assert!(content.contains("/CS2 cs 1 0.25 0 scn"), "{}", content);
+        assert!(content.contains("/CS1 CS 0.5 0.5 0.5 SCN"), "{}", content);
         let (resources, _) = document.get_page_resources(page).unwrap();
         let spaces = resources.unwrap().get(b"ColorSpace").unwrap().as_dict().unwrap();
         assert_eq!(spaces.get(b"CS0").unwrap().as_array().unwrap()[0].as_name().unwrap(), b"Lab");
@@ -1694,7 +1758,7 @@ fn colors_are_written_with_more_than_two_decimals() {
         let content = content.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(content.contains("0.733333 0.2 1 rg"), "{}", content);
         assert!(content.contains("0.333333 G"), "{}", content);
-        assert!(content.contains("0.123457 0.5 0.000001 sc"), "{}", content);
+        assert!(content.contains("0.123457 0.5 0.000001 scn"), "{}", content);
         let (resources, _) = document.get_page_resources(page).unwrap();
         let spaces = resources.unwrap().get(b"ColorSpace").unwrap().as_dict().unwrap();
         let cal = spaces.get(b"CS0").unwrap().as_array().unwrap()[1].as_dict().unwrap();

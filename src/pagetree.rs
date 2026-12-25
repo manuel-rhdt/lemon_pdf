@@ -80,7 +80,13 @@ pub struct ResourceDictionary {
 #[derive(Clone, Debug, PartialEq, PdfFormat)]
 pub struct Page {
     pub resources: Option<ResourceDictionary>,
+    /// The sheet that the page is on, `[xmin, ymin, xmax, ymax]`.
     pub media_box: [Pt; 4],
+    /// The part of the sheet that is printed to when the page is trimmed afterwards (ISO 32000-1, 14.11.2): the
+    /// trim box with the bleed around it. The default is the media box.
+    pub bleed_box: Option<[Pt; 4]>,
+    /// The finished page, after the sheet was cut. PDF/X needs it; the default is the media box.
+    pub trim_box: Option<[Pt; 4]>,
     /// The annotations of the page. Only emitted if the vector is not empty.
     #[rename("Annots")]
     #[skip_if("Vec::is_empty")]
@@ -101,6 +107,8 @@ impl Page {
         Page {
             resources: None,
             media_box: MediaBox::paper_din_a(4).as_array(),
+            bleed_box: None,
+            trim_box: None,
             parent: None,
             annotations: Vec::new(),
             contents: Vec::new(),
