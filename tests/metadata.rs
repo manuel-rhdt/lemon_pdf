@@ -35,7 +35,14 @@ fn read(bytes: &[u8]) -> (BTreeMap<String, String>, String) {
     let info = info
         .into_iter()
         .flatten()
-        .map(|(key, value)| (String::from_utf8(key.clone()).unwrap(), lopdf::decode_text_string(value).unwrap()))
+        .map(|(key, value)| {
+            // `Trapped` is a name, and the others are texts
+            let text = match value.as_name() {
+                Ok(name) => format!("/{}", String::from_utf8_lossy(name)),
+                Err(_) => lopdf::decode_text_string(value).unwrap(),
+            };
+            (String::from_utf8(key.clone()).unwrap(), text)
+        })
         .collect();
     let metadata = document.catalog().unwrap().get(b"Metadata").unwrap().as_reference().unwrap();
     let xml = &document.get_object(metadata).unwrap().as_stream().unwrap().content;
@@ -84,6 +91,8 @@ fn full() -> DocumentMetadata {
         metadata_date: Some("2024-03-07T00:00Z".parse().unwrap()),
         creator_tool: Some("Editor".into()),
         producer: Some("lemon_pdf".into()),
+        trapped: Some(false),
+        document_id: Some("uuid:6b0e3a52-0d5c-4b1e-9a53-0c4a2b7a3f11".into()),
         extensions: vec![],
     }
 }
@@ -109,6 +118,8 @@ fn every_property_is_in_the_packet_with_its_type() {
         (DC, "date", "Seq", vec!["2020", "2020-06", "2020-06-15"]),
         (PDF, "Keywords", "", vec!["entropy, free energy"]),
         (PDF, "Producer", "", vec!["lemon_pdf"]),
+        (PDF, "Trapped", "", vec!["False"]),
+        ("http://ns.adobe.com/xap/1.0/mm/", "DocumentID", "", vec!["uuid:6b0e3a52-0d5c-4b1e-9a53-0c4a2b7a3f11"]),
         (XMP, "CreatorTool", "", vec!["Editor"]),
         (XMP, "CreateDate", "", vec!["2024-03-05T14:30:07+01:00"]),
         (XMP, "ModifyDate", "", vec!["2024-03-06"]),
@@ -134,6 +145,7 @@ fn the_information_dictionary_says_the_same() {
         ("Keywords", "entropy, free energy"),
         ("Creator", "Editor"),
         ("Producer", "lemon_pdf"),
+        ("Trapped", "/False"),
         ("CreationDate", "D:20240305143007+01'00"),
         ("ModDate", "D:20240306"),
     ];
@@ -141,7 +153,7 @@ fn the_information_dictionary_says_the_same() {
     assert_eq!(info, map(&expected));
     // PDF 2.0 deprecates all but the dates
     let (info, _) = read(&write!(V20, NoStandard, |context| context.set_document_metadata(&full())).unwrap());
-    assert_eq!(info, map(&expected[6..]));
+    assert_eq!(info, map(&expected[7..]));
     // PDF/A-4 has no dictionary
     let (info, _) = read(&write!(V20, Pdfa4, |context| context.set_document_metadata(&full())).unwrap());
     assert!(info.is_empty());
@@ -245,7 +257,7 @@ fn extensions_are_next_to_the_identification() {
     let texts = |namespace: &str, name: &str| -> Vec<_> {
         document.descendants().filter(|node| node.has_tag_name((namespace, name))).map(|node| node.text().unwrap()).collect()
     };
-    assert_eq!(texts(PDFA_SCHEMA, "schema"), ["An <example>"]);
+    assert_eq!(texts(PDFA_SCHEMA, "schema"), ["Adobe PDF schema", "An <example>"]);
     assert_eq!(texts(PDFA_SCHEMA, "namespaceURI"), [EXAMPLE]);
     assert_eq!(texts(PDFA_PROPERTY, "name"), ["grant", "pages", "reviews", "abstract"]);
     assert_eq!(texts(PDFA_PROPERTY, "valueType"), ["Text", "Integer", "seq Date", "Lang Alt"]);

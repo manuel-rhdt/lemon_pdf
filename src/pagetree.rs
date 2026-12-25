@@ -128,6 +128,7 @@ impl Page {
         context: &mut DocumentContext,
         annotation: Annotation,
     ) -> Result<IndirectReference<Annotation>> {
+        context.require(crate::conformance::Feature::Annotations)?;
         let annotation = context.write_object(annotation)?;
         self.annotations.push(annotation.into());
         Ok(annotation)

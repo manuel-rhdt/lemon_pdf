@@ -1,6 +1,6 @@
 //! The XMP packet of the document metadata (ISO 32000-2, 14.3.2), with the identification of the
-//! standards that the file claims: PDF/A (`pdfaid`, ISO 19005), PDF/UA (`pdfuaid`, ISO 14289) and
-//! WTPDF (`pdfd`, a PDF Declaration of the PDF Association).
+//! standards that the file claims: PDF/A (`pdfaid`, ISO 19005), PDF/UA (`pdfuaid`, ISO 14289), PDF/X
+//! (`pdfxid`, ISO 15930) and WTPDF (`pdfd`, a PDF Declaration of the PDF Association).
 //!
 //! This is the older, smaller model of the metadata: see `metadata::DocumentMetadata` for the one
 //! that also has the rest of Dublin Core and other schemas, and that keeps the document information
@@ -228,6 +228,16 @@ impl Packet {
                 &[],
             );
         }
+        if let Some(part) = standards.pdfx {
+            self.namespace("pdfxid", PDFXID);
+            self.text("pdfxid:GTS_PDFXVersion", part.identifier());
+            if standards.pdfa.is_some_and(|level| !level.part().is_pdf2()) {
+                let property = |name: &str, description: &str| {
+                    [name.to_owned(), "Text".to_owned(), "internal".to_owned(), description.to_owned()]
+                };
+                self.describe_schema("PDF/X identification schema", PDFXID, "pdfxid", &[property("GTS_PDFXVersion", "Part of ISO 15930 that is followed")], &[]);
+            }
+        }
         let Packet { mut properties, namespaces, schemas } = self;
         if let Some(part) = standards.pdfua {
             let _ = writeln!(properties, "   <pdfuaid:part>{}</pdfuaid:part>", part.number());
@@ -311,6 +321,9 @@ pub(crate) fn escape(text: &str) -> String {
     }
     out
 }
+
+/// The namespace of the identification of PDF/X.
+const PDFXID: &str = "http://www.npes.org/pdfx/ns/id/";
 
 /// The namespace of PDF Declarations, on top of the others, for a file that has one.
 const PDFD_NAMESPACE: &str = "
