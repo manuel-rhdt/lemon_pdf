@@ -25,6 +25,7 @@ use crate::array::Array;
 use crate::content::{ContentStream, PageContext};
 use crate::document::DocumentContext;
 use crate::font::Font;
+use crate::form::TransparencyGroup;
 use crate::graphics_state::ExtGState;
 use crate::pattern::Pattern;
 use crate::shading::Shading;
@@ -86,6 +87,10 @@ pub struct Page {
     pub annotations: Vec<Object<Annotation>>,
     pub parent: Option<IndirectReference<Pages>>,
     pub contents: Vec<IndirectReference<ContentStream>>,
+    /// The transparency group that the page is as a whole (ISO 32000-1, 11.4.7), for the colour
+    /// space that its content is composited in. Without one a reader takes the space of the output
+    /// intent or of the device.
+    pub group: Option<TransparencyGroup>,
     /// The key of the page in the parent tree of the structure tree (tagged PDF).
     pub struct_parents: Option<i64>,
     /// The tab order of the annotations; `S` follows the structure tree.
@@ -99,6 +104,7 @@ impl Page {
             parent: None,
             annotations: Vec::new(),
             contents: Vec::new(),
+            group: None,
             struct_parents: None,
             tabs: None,
         }

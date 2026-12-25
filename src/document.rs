@@ -29,6 +29,7 @@ use crate::object::{Formatter, IndirectObject, IndirectReference, RawIndirectRef
 use crate::names::{DestinationTree, EmbeddedFilesTree, Names};
 use crate::page_labels::{PageLabel, PageLabelStyle};
 use crate::viewer_preferences::ViewerPreferences;
+use crate::image::ColorSpace;
 use crate::output_intent::{IccProfileDict, OutputIntent, OutputIntentDesc};
 use crate::outline::{OutlineEntry, OutlineItem, Outlines};
 use crate::pagetree::{Page, Pages};
@@ -276,6 +277,8 @@ pub struct DocumentContext<'a> {
     /// The typed metadata and its XMP packet, which is written when the document is finished.
     typed_metadata: Option<(crate::metadata::DocumentMetadata, String)>,
     dangling_references: HashSet<RawIndirectReference>,
+    /// The device colour space of the profile of the first output intent.
+    output_color_space: Option<ColorSpace>,
     /// The ICC profiles that were written, by the key that `icc_color_space` was given.
     icc_profiles: std::collections::HashMap<String, IndirectReference<Stream<IccProfileDict>>>,
     /// Whether the header is written, which fixes how the file is encoded.
@@ -316,6 +319,7 @@ impl<'a> DocumentContext<'a> {
             page_tree: Pages::new(),
             typed_metadata: None,
             dangling_references: Default::default(),
+            output_color_space: None,
             icc_profiles: Default::default(),
             header_written: false,
             // what `OutputProfile` makes of the version, unless `new` says otherwise
@@ -459,6 +463,9 @@ impl<'a> DocumentContext<'a> {
         reference: IndirectReference<Page>,
         mut page: Page,
     ) -> Result<(), Error> {
+        if page.group.is_some() {
+            self.require(crate::conformance::Feature::Transparency)?;
+        }
         page.set_parent(self.page_tree_reference());
         self.write_reserved_object(reference, page)?;
         self.page_tree.kids.push(reference.into());
@@ -803,10 +810,23 @@ impl<'a> DocumentContext<'a> {
     }
 
     /// Adds an output intent (`/OutputIntents` of the catalog) with an embedded ICC profile.
+    ///
+    /// Fails if the profile does not have 1, 3 or 4 components.
     pub fn add_output_intent(
         &mut self,
         intent: OutputIntentDesc,
     ) -> Result<(), Error> {
+        let color_space = match intent.components {
+            1 => ColorSpace::DeviceGray,
+            3 => ColorSpace::DeviceRGB,
+            4 => ColorSpace::DeviceCMYK,
+            other => {
+                return Err(Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("the profile of an output intent has {other} components, not 1, 3 or 4"),
+                ))
+            }
+        };
         let profile = self.write_icc_profile(intent.profile, intent.components)?;
         let output_intent = self.write_object(OutputIntent {
             subtype: intent.subtype,
@@ -818,7 +838,15 @@ impl<'a> DocumentContext<'a> {
         if let Some(catalog) = self.document_catalog.as_mut() {
             catalog.output_intents.push(output_intent);
         }
+        self.output_color_space.get_or_insert(color_space);
         Ok(())
+    }
+
+    /// The device colour space that the output intent of the document defines (that of the first
+    /// one, if there are several), or `None` if the document has none yet. It is the space to
+    /// composite transparency in: PDF/X does not allow `DeviceRGB` groups in a document for CMYK.
+    pub fn output_color_space(&self) -> Option<ColorSpace> {
+        self.output_color_space
     }
 
     /// Sets how viewers show the document when it is opened (`/PageMode`), for example with the

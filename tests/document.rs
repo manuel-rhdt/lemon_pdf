@@ -1473,6 +1473,52 @@ fn output_intents_embed_their_profile() {
 }
 
 #[test]
+fn the_output_intent_says_what_the_device_colours_are() {
+    use lemon_pdf::image::ColorSpace;
+    use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
+
+    let intent = |components| OutputIntentDesc {
+        subtype: OutputIntentSubtype::PdfX,
+        output_condition_identifier: "Custom".to_owned(),
+        info: Some("a press".to_owned()),
+        // (the writer does not read the profile)
+        profile: vec![0; 128],
+        components,
+    };
+    build_and_load(MODES[0], |context| {
+        assert_eq!(context.output_color_space(), None);
+        let error = context.add_output_intent(intent(2)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(context.output_color_space(), None);
+        context.add_output_intent(intent(4)).unwrap();
+        assert_eq!(context.output_color_space(), Some(ColorSpace::DeviceCMYK));
+        // the first one is the one of the document
+        context.add_output_intent(intent(3)).unwrap();
+        assert_eq!(context.output_color_space(), Some(ColorSpace::DeviceCMYK));
+    });
+}
+
+#[test]
+fn a_page_can_be_a_transparency_group() {
+    use lemon_pdf::form::TransparencyGroup;
+    use lemon_pdf::image::ColorSpace;
+
+    for &mode in &MODES {
+        let (_, document) = build_and_load(mode, |context| {
+            let mut page = Page::new();
+            page.group = Some(TransparencyGroup::new(ColorSpace::DeviceCMYK));
+            context.add_page(page).unwrap();
+            context.add_page(Page::new()).unwrap();
+        });
+        let pages: Vec<_> = document.get_pages().into_values().map(|id| document.get_dictionary(id).unwrap()).collect();
+        let group = document.dereference(pages[0].get(b"Group").unwrap()).unwrap().1.as_dict().unwrap();
+        assert_eq!(group.get(b"S").unwrap().as_name().unwrap(), b"Transparency");
+        assert_eq!(group.get(b"CS").unwrap().as_name().unwrap(), b"DeviceCMYK");
+        assert!(pages[1].get(b"Group").is_err());
+    }
+}
+
+#[test]
 fn link_annotations_are_printed() {
     for &mode in &MODES {
         let (_, document) = build_and_load(mode, |context| {
