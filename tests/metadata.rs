@@ -257,11 +257,12 @@ fn extensions_are_next_to_the_identification() {
     let texts = |namespace: &str, name: &str| -> Vec<_> {
         document.descendants().filter(|node| node.has_tag_name((namespace, name))).map(|node| node.text().unwrap()).collect()
     };
+    // (`pdf:Trapped` is not in the schema that PDF/A knows, so that it is described too)
     assert_eq!(texts(PDFA_SCHEMA, "schema"), ["Adobe PDF schema", "An <example>"]);
-    assert_eq!(texts(PDFA_SCHEMA, "namespaceURI"), [EXAMPLE]);
-    assert_eq!(texts(PDFA_PROPERTY, "name"), ["grant", "pages", "reviews", "abstract"]);
-    assert_eq!(texts(PDFA_PROPERTY, "valueType"), ["Text", "Integer", "seq Date", "Lang Alt"]);
-    assert_eq!(texts(PDFA_PROPERTY, "category"), ["external", "internal", "external", "external"]);
+    assert_eq!(texts(PDFA_SCHEMA, "namespaceURI"), [PDF, EXAMPLE]);
+    assert_eq!(texts(PDFA_PROPERTY, "name"), ["Trapped", "grant", "pages", "reviews", "abstract"]);
+    assert_eq!(texts(PDFA_PROPERTY, "valueType"), ["Text", "Text", "Integer", "seq Date", "Lang Alt"]);
+    assert_eq!(texts(PDFA_PROPERTY, "category"), ["internal", "external", "internal", "external", "external"]);
 
     // only PDF/A describes schemas
     let (_, xml) = read(&write!(V20, Pdfua2, |context| context.set_document_metadata(&metadata)).unwrap());
