@@ -108,7 +108,7 @@ pub(crate) struct SerializationProfile {
 impl SerializationProfile {
     pub(crate) const UNCHECKED: Self = SerializationProfile {
         version: Version::Pdf2_0,
-        standards: Standards { pdfa: None, pdfua: None, wtpdf: None },
+        standards: Standards { pdfa: None, pdfua: None, wtpdf: None, pdfx: None },
         resolved: Resolved::UNCHECKED,
         checked: false,
     };

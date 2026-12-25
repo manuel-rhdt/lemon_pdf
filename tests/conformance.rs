@@ -1,3 +1,5 @@
+mod common;
+
 use lemon_pdf::conformance::standard::{Pdfa1b, Pdfa2b, Pdfa3b};
 use lemon_pdf::conformance::{AsciiOnly, ConformanceError, Feature, NoStandard, OutputProfile, PdfAPart, V14, V17, V20};
 use lemon_pdf::font::builtin::BuiltInFont;
@@ -314,4 +316,139 @@ fn the_profile_identifies_pdfua_and_wtpdf_in_the_metadata() {
     let context = OutputProfile::<V20, WtpdfAccessibility>::new().build(Vec::new());
     assert_eq!(context.wtpdf(), Some(Wtpdf::Accessibility));
     assert_eq!(context.pdfua(), None);
+}
+
+/// A document of PDF/X-4 with one square, whose metadata is `metadata`.
+fn pdfx4<S: lemon_pdf::conformance::StandardFor<lemon_pdf::conformance::V16>>(metadata: &lemon_pdf::metadata::DocumentMetadata, side: f64) -> Vec<u8> {
+    use lemon_pdf::output_intent::{OutputIntentDesc, OutputIntentSubtype};
+    use lemon_pdf::Pt;
+    let mut bytes = Vec::new();
+    let mut context = OutputProfile::<lemon_pdf::conformance::V16, S>::new().build(&mut bytes);
+    context.set_document_metadata(metadata).unwrap();
+    for subtype in [Some(OutputIntentSubtype::PdfX), context.pdfa().map(|_| OutputIntentSubtype::PdfA)].into_iter().flatten() {
+        let profile = lemon_pdf::icc::srgb_profile();
+        context
+            .add_output_intent(OutputIntentDesc { subtype, output_condition_identifier: "sRGB".into(), info: Some("sRGB".into()), profile, components: 3 })
+            .unwrap();
+    }
+    let mut page = Page::new();
+    page.trim_box = Some(page.media_box);
+    page.add_content(&mut context, |page| {
+        page.apply_ext_gstate(ExtGState::new().with_overprint(false, true))?;
+        page.content.rect(Pt(10.0), Pt(10.0), Pt(side), Pt(side))?;
+        page.content.fill_path()
+    })
+    .unwrap();
+    context.add_page(page).unwrap();
+    context.finish().unwrap();
+    bytes
+}
+
+fn print_metadata() -> lemon_pdf::metadata::DocumentMetadata {
+    lemon_pdf::metadata::DocumentMetadata {
+        title: "Flyer".into(),
+        creation_date: Some("2024-03-05T14:30:07Z".parse().unwrap()),
+        modification_date: Some("2024-03-06T14:30:07Z".parse().unwrap()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_file_of_pdfx4_is_identified_in_its_metadata() {
+    use lemon_pdf::conformance::standard::Pdfx4;
+    let text = |metadata: &_, side| String::from_utf8_lossy(&pdfx4::<Pdfx4>(metadata, side)).into_owned();
+    let file = text(&print_metadata(), 20.0);
+    assert!(file.starts_with("%PDF-1.6"));
+    for entry in [
+        "xmlns:pdfxid=\"http://www.npes.org/pdfx/ns/id/\"",
+        "<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>",
+        "<pdf:Trapped>False</pdf:Trapped>",
+        "/Trapped /False",
+        "<xmp:MetadataDate>2024-03-06T14:30:07Z</xmp:MetadataDate>",
+        "xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\"",
+        "<xmpMM:VersionID>1</xmpMM:VersionID>",
+        "<xmpMM:RenditionClass>default</xmpMM:RenditionClass>",
+        "/OP false",
+        "/op true",
+        "/OPM 1",
+    ] {
+        assert_eq!(file.matches(entry).count(), 1, "{entry}");
+    }
+    // the identifier is of the content: the same document has the same one
+    let id = |file: &str| file.split("<xmpMM:DocumentID>uuid:").nth(1).unwrap().split('<').next().unwrap().to_owned();
+    let first = id(&file);
+    assert!(first.len() == 36 && first.as_bytes()[14] == b'8' && b"89ab".contains(&first.as_bytes()[19]), "{first}");
+    assert_eq!(file, text(&print_metadata(), 20.0));
+    assert_ne!(first, id(&text(&print_metadata(), 21.0)));
+    let renamed = lemon_pdf::metadata::DocumentMetadata { title: "Poster".into(), ..print_metadata() };
+    assert_ne!(first, id(&text(&renamed, 20.0)));
+    // unless the caller has one, and says that the pages are trapped
+    let own = lemon_pdf::metadata::DocumentMetadata { document_id: Some("urn:example:1".into()), trapped: Some(true), ..print_metadata() };
+    let own = text(&own, 20.0);
+    assert!(own.contains("<xmpMM:DocumentID>urn:example:1</xmpMM:DocumentID>"));
+    assert!(own.contains("<pdf:Trapped>True</pdf:Trapped>") && own.contains("/Trapped /True"));
+
+    // the properties of the caller stay, and the writer adds the missing ones to their namespace
+    use lemon_pdf::metadata::{MetadataError, XmpSchema, XmpValue};
+    let schema = |property: &str| XmpSchema::new("http://ns.adobe.com/xap/1.0/mm/", "mm", "Media").with(property, XmpValue::Text("7".into()), "x");
+    let own = lemon_pdf::metadata::DocumentMetadata { extensions: vec![schema("VersionID")], ..print_metadata() };
+    let own = text(&own, 20.0);
+    assert!(own.contains("<mm:VersionID>7</mm:VersionID>") && own.contains("<mm:RenditionClass>default<") && own.contains("<mm:DocumentID>uuid:"));
+    assert_eq!((own.matches("VersionID>").count(), own.matches("http://ns.adobe.com/xap/1.0/mm/").count()), (2, 1));
+    let own = lemon_pdf::metadata::DocumentMetadata { extensions: vec![schema("DocumentID")], ..print_metadata() };
+    assert_eq!(text(&own, 20.0).matches("<mm:DocumentID>").count(), 1);
+    let twice = lemon_pdf::metadata::DocumentMetadata { document_id: Some("urn:example:1".into()), ..own };
+    assert_eq!(twice.to_xml(Default::default()), Err(MetadataError::Duplicate("mm:DocumentID".into())));
+}
+
+#[test]
+fn other_files_have_no_identification_of_pdfx() {
+    let mut bytes = Vec::new();
+    let mut context = OutputProfile::<V17>::new().build(&mut bytes);
+    context.set_document_metadata(&print_metadata()).unwrap();
+    context.finish().unwrap();
+    let file = String::from_utf8_lossy(&bytes);
+    assert!(!file.contains("xmpMM") && !file.contains("Trapped") && !file.contains("pdfxid") && !file.contains("MetadataDate"));
+}
+
+#[test]
+fn a_file_of_pdfx4_has_no_links_attachments_and_missing_fonts() {
+    use lemon_pdf::annotation::{Annotation, LinkAction, LinkAnnotation, UriAction};
+    use lemon_pdf::conformance::{standard::Pdfx4, PdfX, StandardClaim, V16};
+    use lemon_pdf::object::ByteString;
+    use lemon_pdf::Pt;
+    let link = || {
+        let action = LinkAction::Uri(UriAction { uri: ByteString::from("https://example.org") });
+        Annotation::Link(LinkAnnotation::new([Pt(0.0), Pt(0.0), Pt(9.0), Pt(9.0)], action))
+    };
+    let mut context = OutputProfile::<V16, Pdfx4>::recommended().build(Vec::new());
+    assert!(context.object_streams());
+    let error = conformance_error(Page::new().add_annotation(&mut context, link()).unwrap_err());
+    assert!(matches!(error, ConformanceError::Standard { feature: Feature::Annotations, standard: StandardClaim::PdfX(PdfX::X4), .. }));
+    assert!(error.to_string().starts_with("an annotation is not allowed in PDF/X-4"), "{error}");
+    assert!(!context.allows(Feature::EmbeddedFiles) && !context.allows(Feature::UnembeddedFont) && context.allows(Feature::Transparency));
+    Page::new().add_annotation(&mut OutputProfile::<V17>::new().build(Vec::new()), link()).unwrap();
+}
+
+/// PDF/X-4 and PDF/A-2b at the same time, which a caller can ask for with a type of its own. veraPDF knows no PDF/X,
+/// but it wants the schemas of the metadata described.
+#[test]
+fn a_file_can_be_pdfx4_and_pdfa2() {
+    use lemon_pdf::conformance::{PdfALevel, PdfX, Standard, StandardFor, V16};
+    enum Both {}
+    impl Standard for Both {
+        const PDFA: Option<PdfALevel> = Some(PdfALevel::Pdfa2b);
+        const PDFX: Option<PdfX> = Some(PdfX::X4);
+    }
+    impl StandardFor<V16> for Both {}
+    let bytes = pdfx4::<Both>(&print_metadata(), 20.0);
+    let Some(lib) = common::verapdf::lib() else {
+        eprintln!("skipped: VERAPDF_LIB is not set (see tools/fetch_verapdf.sh)");
+        return;
+    };
+    let path = std::env::temp_dir().join(format!("lemon_pdf_x4_a2b_{}.pdf", std::process::id()));
+    std::fs::write(&path, &bytes).unwrap();
+    let verdicts = common::verapdf::validate(&lib, "2b", std::slice::from_ref(&path));
+    assert!(verdicts[0].passed, "{:?}\nfile: {}", verdicts[0].failures, path.display());
+    let _ = std::fs::remove_file(path);
 }

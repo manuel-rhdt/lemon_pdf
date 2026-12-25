@@ -55,15 +55,15 @@ metadata (`metadata.rs`).
 How a file is written is chosen with an `OutputProfile<Version, Standard, Encoding>`, whose
 types are the version of PDF (`V14`..`V17`, `V20` for PDF 2.0), the standard
 (`standard::Pdfa2b`, ..., `standard::Pdfa4`, `Pdfa4e`, `Pdfa4f`, `standard::Pdfua1`,
-`standard::Pdfua2`, `standard::WtpdfAccessibility`, `standard::WtpdfReuse`) and the encoding
+`standard::Pdfua2`, `standard::WtpdfAccessibility`, `standard::WtpdfReuse`, `standard::Pdfx4`) and the encoding
 (`Binary` or `AsciiOnly`: every stream in base 85, no binary marker, no object or
 cross-reference streams; PDF/A has no file of only ASCII bytes). A standard and a version have
-to fit: PDF/A-1 to -3 and PDF/UA-1 are PDF 1.n files, PDF/A-4, PDF/UA-2 and WTPDF 1.0 are PDF
+to fit: PDF/A-1 to -3 and PDF/UA-1 are PDF 1.n files, PDF/X-4 is PDF 1.6, PDF/A-4, PDF/UA-2 and WTPDF 1.0 are PDF
 2.0, and the combination that does not fit does not compile.
 
 The standards are what the XMP metadata of the file identifies (when `set_document_metadata` writes it):
 `pdfaid:part` and `pdfaid:conformance` for PDF/A, `pdfuaid:part` and `pdfuaid:rev` (2024 for
-part 2) for PDF/UA, and a PDF Declaration (`pdfd:conformsTo`) for WTPDF. A file can conform to
+part 2) for PDF/UA, `pdfxid:GTS_PDFXVersion` for PDF/X, and a PDF Declaration (`pdfd:conformsTo`) for WTPDF. A file can conform to
 several standards at once, like PDF/A-4f with PDF/UA-2; the standard types do not compose, so a
 program that wants a combination implements `Standard` for a type of its own and sets its
 constants.
@@ -72,7 +72,7 @@ Choosing a profile is not a claim that the document conforms to the standard: th
 refuses what the standard forbids (fonts that are not embedded, say), but the reading order,
 the roles of the structure tree and the alternate texts of the content are the author's.
 `tests/verapdf.rs` validates the documents that the writer makes with veraPDF for PDF/A, PDF/UA
-and WTPDF. A new profile has no optional feature on, and `recommended()` has the
+and WTPDF. Nothing validates PDF/X-4 here, which veraPDF does not know: check such a file with a preflight tool. A new profile has no optional feature on, and `recommended()` has the
 ones that its types allow (compressed streams, object streams). Features are switched on
 with methods (`enable_compression`, `enable_compression_with(FlateLevel)`,
 `enable_xref_streams`, `enable_object_streams`) that only exist for the profiles that support

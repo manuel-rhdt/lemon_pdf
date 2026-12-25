@@ -25,10 +25,11 @@ use crate::file_spec::{
     AssociatedFileOptions, AssociatedFileRef, EmbeddedFileDict, EmbeddedFileParams, EmbeddedFileRef, FileSpec,
     FileSpecRef,
 };
-use crate::object::{Formatter, IndirectObject, IndirectReference, RawIndirectReference, SerializationProfile, TextString};
+use crate::object::{Formatter, IndirectObject, IndirectReference, Name, RawIndirectReference, SerializationProfile, TextString};
 use crate::names::{DestinationTree, EmbeddedFilesTree, Names};
 use crate::page_labels::{PageLabel, PageLabelStyle};
 use crate::viewer_preferences::ViewerPreferences;
+use crate::image::ColorSpace;
 use crate::output_intent::{IccProfileDict, OutputIntent, OutputIntentDesc};
 use crate::outline::{OutlineEntry, OutlineItem, Outlines};
 use crate::pagetree::{Page, Pages};
@@ -38,6 +39,15 @@ use log::error;
 
 /// The document information dictionary, like `Title`, `Author` or `Subject`.
 pub type DocumentInfo = BTreeMap<String, TextString>;
+
+/// The information dictionary with the entry that is no text.
+#[derive(Debug, PdfFormat)]
+#[omit_type(true)]
+struct InfoDictionary {
+    #[flatten]
+    entries: DocumentInfo,
+    trapped: Option<Name>,
+}
 
 /// The version of PDF that a file is written as. The versions are ordered: a later one has
 /// everything that the earlier ones have.
@@ -273,9 +283,11 @@ pub struct DocumentContext<'a> {
     /// The root of the page tree. It is written when the document is finished, to the reference
     /// in the document catalog.
     page_tree: Pages,
-    /// The typed metadata and its XMP packet, which is written when the document is finished.
-    typed_metadata: Option<(crate::metadata::DocumentMetadata, String)>,
+    /// The typed metadata, which is written when the document is finished.
+    typed_metadata: Option<crate::metadata::DocumentMetadata>,
     dangling_references: HashSet<RawIndirectReference>,
+    /// The device colour space and the ICC profile of the first output intent, and where it is written.
+    output_profile: Option<(ColorSpace, Vec<u8>, IndirectReference<Stream<IccProfileDict>>)>,
     /// The ICC profiles that were written, by the key that `icc_color_space` was given.
     icc_profiles: std::collections::HashMap<String, IndirectReference<Stream<IccProfileDict>>>,
     /// Whether the header is written, which fixes how the file is encoded.
@@ -316,11 +328,12 @@ impl<'a> DocumentContext<'a> {
             page_tree: Pages::new(),
             typed_metadata: None,
             dangling_references: Default::default(),
+            output_profile: None,
             icc_profiles: Default::default(),
             header_written: false,
             // what `OutputProfile` makes of the version, unless `new` says otherwise
             resolved: crate::conformance::Resolved { ascii_only: false, object_streams: false, xref_streams: false, compression: None },
-            standards: crate::conformance::Standards { pdfa: None, pdfua: None, wtpdf: None },
+            standards: crate::conformance::Standards { pdfa: None, pdfua: None, wtpdf: None, pdfx: None },
             pending_objects: Vec::new(),
             pending_bytes: 0,
         };
@@ -459,6 +472,9 @@ impl<'a> DocumentContext<'a> {
         reference: IndirectReference<Page>,
         mut page: Page,
     ) -> Result<(), Error> {
+        if page.group.is_some() {
+            self.require(crate::conformance::Feature::Transparency)?;
+        }
         page.set_parent(self.page_tree_reference());
         self.write_reserved_object(reference, page)?;
         self.page_tree.kids.push(reference.into());
@@ -552,8 +568,9 @@ impl<'a> DocumentContext<'a> {
         if has_packet {
             return Err(crate::metadata::MetadataError::TwoPackets.into());
         }
-        let xml = metadata.to_xml(self.standards)?;
-        self.typed_metadata = Some((metadata.clone(), xml));
+        // (what cannot be written is an error here, and not at the end)
+        metadata.to_xml(self.standards)?;
+        self.typed_metadata = Some(metadata.clone());
         Ok(())
     }
 
@@ -803,11 +820,35 @@ impl<'a> DocumentContext<'a> {
     }
 
     /// Adds an output intent (`/OutputIntents` of the catalog) with an embedded ICC profile.
+    ///
+    /// An intent with the profile of the first one refers to the same stream.
+    ///
+    /// Fails if the profile does not have 1, 3 or 4 components.
     pub fn add_output_intent(
         &mut self,
         intent: OutputIntentDesc,
     ) -> Result<(), Error> {
-        let profile = self.write_icc_profile(intent.profile, intent.components)?;
+        let color_space = match intent.components {
+            1 => ColorSpace::DeviceGray,
+            3 => ColorSpace::DeviceRGB,
+            4 => ColorSpace::DeviceCMYK,
+            other => {
+                return Err(Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("the profile of an output intent has {other} components, not 1, 3 or 4"),
+                ))
+            }
+        };
+        // the intents of a file that is for several standards refer to one profile (ISO 19005-2, 6.2.3)
+        let profile = match &self.output_profile {
+            Some((space, bytes, written)) if *space == color_space && *bytes == intent.profile => *written,
+            _ => {
+                let bytes = intent.profile.clone();
+                let written = self.write_icc_profile(intent.profile, intent.components)?;
+                self.output_profile.get_or_insert((color_space, bytes, written));
+                written
+            }
+        };
         let output_intent = self.write_object(OutputIntent {
             subtype: intent.subtype,
             output_condition_identifier: TextString(intent.output_condition_identifier),
@@ -819,6 +860,22 @@ impl<'a> DocumentContext<'a> {
             catalog.output_intents.push(output_intent);
         }
         Ok(())
+    }
+
+    /// The device colour space that the output intent of the document defines (that of the first
+    /// one, if there are several), or `None` if the document has none yet. It is the space to
+    /// composite transparency in: PDF/X does not allow `DeviceRGB` groups in a document for CMYK.
+    pub fn output_color_space(&self) -> Option<ColorSpace> {
+        self.output_profile.as_ref().map(|&(space, ..)| space)
+    }
+
+    /// Whether `profile` is the ICC profile of the output intent of the document (that of the first
+    /// one, if there are several). An object with this profile has the colours of the device, and in a
+    /// document for CMYK it should be written with those (`DeviceCMYK`) and not with the profile: PDF/X-4
+    /// does not allow that, and a conversion from the profile to itself can change the inks (a black that
+    /// is only the black ink becomes one of all four).
+    pub fn is_output_profile(&self, profile: &[u8]) -> bool {
+        self.output_profile.as_ref().is_some_and(|(_, bytes, _)| bytes == profile)
     }
 
     /// Sets how viewers show the document when it is opened (`/PageMode`), for example with the
@@ -918,13 +975,22 @@ impl<'a> DocumentContext<'a> {
     /// Finish the `Context` and flush all remaining writes.
     pub fn finish(mut self) -> Result<(), Error> {
         self.start_pdf()?;
-        let mut document_info = DocumentInfo::new();
-        if let Some((metadata, xml)) = self.typed_metadata.take() {
-            document_info = metadata.to_info(self.version, self.standards);
-            self.write_metadata(&xml)?;
+        let mut info = InfoDictionary { entries: DocumentInfo::new(), trapped: None };
+        if let Some(mut metadata) = self.typed_metadata.take() {
+            if self.standards.pdfx.is_some() && !metadata.has_document_id() {
+                // the hash of the content, as in the identifier of the file: the same document has the same one
+                self.flush_object_stream()?;
+                let packet = metadata.to_xml(self.standards)?;
+                let hash = crate::trailer::fnv1a_128_extend(self.output.hash(), packet.as_bytes());
+                metadata.document_id = Some(crate::metadata::uuid(hash));
+            }
+            info.entries = metadata.to_info(self.version, self.standards);
+            info.trapped = metadata.trapped_entry(self.version, self.standards);
+            self.write_metadata(&metadata.to_xml(self.standards)?)?;
         }
         let document_catalog = self.write_document_catalog()?;
-        let document_info = if document_info.is_empty() { None } else { Some(self.write_object(document_info)?) };
+        let has_info = !info.entries.is_empty() || info.trapped.is_some();
+        let document_info = if has_info { Some(self.write_object(info)?.convert()) } else { None };
 
         // the page tree is only written with the document catalog
         for dangling_ref in &self.dangling_references {

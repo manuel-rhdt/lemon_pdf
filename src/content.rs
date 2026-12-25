@@ -134,8 +134,8 @@ pub enum ColorOperand<'a> {
     Rgb(f64, f64, f64),
     /// A device CMYK colour (`k` and `K`).
     Cmyk(f64, f64, f64, f64),
-    /// The components of a colour in a space of the resources (`cs` and `sc`, or `CS` and `SC`):
-    /// three for Lab, CalRGB and an ICC profile of RGB.
+    /// The components of a colour in a space of the resources (`cs` and `scn`, or `CS` and `SCN`):
+    /// three for Lab, CalRGB and an ICC profile of RGB, and the tint for a separation.
     Space(&'a ColorSpaceKey, &'a [f64]),
     /// A pattern of the resources (`/Pattern cs` and `scn`, or `/Pattern CS` and `SCN`).
     Pattern(&'a PatternKey),
@@ -317,7 +317,8 @@ impl ContentWriter {
                 self.write_operator(pick("cs", "CS"), &[space])?;
                 let components: Vec<Precise> = components.iter().map(|value| Precise(*value)).collect();
                 let operands: Vec<&dyn PdfFormat> = components.iter().map(|value| value as &dyn PdfFormat).collect();
-                self.write_operator(pick("sc", "SC"), &operands)
+                // (`sc` is not for ICCBased and Separation, and `scn` is for all of them)
+                self.write_operator(pick("scn", "SCN"), &operands)
             }
             ColorOperand::Pattern(pattern) => {
                 self.write_operator(pick("cs", "CS"), &[&Name::from("Pattern")])?;

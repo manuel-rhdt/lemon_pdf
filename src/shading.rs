@@ -136,12 +136,12 @@ pub struct ExponentialFunction {
 impl ExponentialFunction {
     /// Interpolates linearly from `from` at 0 to `to` at 1.
     pub fn linear<C: Color>(from: C, to: C) -> Self {
-        ExponentialFunction {
-            domain: [0.0, 1.0],
-            c0: precise(from.components()),
-            c1: precise(to.components()),
-            exponent: 1.0,
-        }
+        Self::between(from.components(), to.components())
+    }
+
+    /// Interpolates linearly from the components `from` at 0 to as many components `to` at 1.
+    pub(crate) fn between(from: Vec<f64>, to: Vec<f64>) -> Self {
+        ExponentialFunction { domain: [0.0, 1.0], c0: precise(from), c1: precise(to), exponent: 1.0 }
     }
 }
 

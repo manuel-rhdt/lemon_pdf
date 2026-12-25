@@ -42,6 +42,36 @@ pub struct ExtGState {
     /// The soft mask that the painted objects are masked with.
     #[rename("SMask")]
     pub soft_mask: Option<SoftMask>,
+    /// Whether strokes overprint: they leave the inks alone that they do not paint, instead of
+    /// taking them away (ISO 32000-1, 8.6.7).
+    #[rename("OP")]
+    pub stroke_overprint: Option<bool>,
+    /// Whether fills and text overprint. If this is `None`, `stroke_overprint` is for them too.
+    #[rename("op")]
+    pub fill_overprint: Option<bool>,
+    /// Which inks a colour of `DeviceCMYK` paints when it overprints.
+    #[rename("OPM")]
+    pub overprint_mode: Option<OverprintMode>,
+}
+
+/// Which inks a colour of `DeviceCMYK` paints when it overprints (ISO 32000-1, 8.6.7).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum OverprintMode {
+    /// All four: an amount of 0 takes the ink away that is there (`/OPM 0`).
+    AllInks,
+    /// The ones with an amount that is not 0 (`/OPM 1`): black text leaves the other three inks of a
+    /// tinted background below it.
+    NonzeroInks,
+}
+
+impl PdfFormat for OverprintMode {
+    fn write(&self, output: &mut Formatter) -> Result<()> {
+        match self {
+            OverprintMode::AllInks => 0i64,
+            OverprintMode::NonzeroInks => 1,
+        }
+        .write(output)
+    }
 }
 
 impl ExtGState {
@@ -76,6 +106,15 @@ impl ExtGState {
 
     pub fn with_blend_mode(mut self, blend_mode: BlendMode) -> Self {
         self.blend_mode = Some(blend_mode);
+        self
+    }
+
+    /// Sets whether strokes and fills (with text and everything else) overprint. A colour of
+    /// `DeviceCMYK` overprints with the inks that it has (`OverprintMode::NonzeroInks`).
+    pub fn with_overprint(mut self, stroke: bool, fill: bool) -> Self {
+        self.stroke_overprint = Some(stroke);
+        self.fill_overprint = Some(fill);
+        self.overprint_mode = Some(OverprintMode::NonzeroInks);
         self
     }
 

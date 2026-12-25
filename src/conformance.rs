@@ -1,5 +1,5 @@
 //! The features of PDF that depend on the version of the file or on the standards that it claims
-//! (PDF/A, PDF/UA, WTPDF), and the errors that writing them gives.
+//! (PDF/A, PDF/UA, WTPDF, PDF/X), and the errors that writing them gives.
 //!
 //! The rules are in one place: [`Feature::min_version`] and [`Feature::standard_reason`]. The code that
 //! writes a feature calls [`DocumentContext::require`] with it first (there is no magic: grep for
@@ -267,6 +267,30 @@ impl fmt::Display for Wtpdf {
     }
 }
 
+/// A part of PDF/X (ISO 15930), the standards for files that are given to a print shop, that a file claims.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum PdfX {
+    /// PDF/X-4 (ISO 15930-7): a standard of PDF 1.6 with transparency, whose colours need not be those of
+    /// the press.
+    X4,
+}
+
+impl PdfX {
+    /// What `pdfxid:GTS_PDFXVersion` states in the metadata.
+    pub const fn identifier(self) -> &'static str {
+        match self {
+            PdfX::X4 => "PDF/X-4",
+        }
+    }
+}
+
+impl fmt::Display for PdfX {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.identifier())
+    }
+}
+
 /// The standards that a file is written for: the claims of its profile, which are also its
 /// identification in the XMP metadata. There is no type parameter: a `WriterConfig`, a
 /// `DocumentContext` and a formatter carry them.
@@ -282,27 +306,30 @@ pub struct Standards {
     pub pdfua: Option<PdfUa>,
     /// The conformance level of WTPDF 1.0, if the file claims it.
     pub wtpdf: Option<Wtpdf>,
+    /// The part of PDF/X, if the file is written for PDF/X.
+    pub pdfx: Option<PdfX>,
 }
 
 impl Standards {
     /// The standards of the profile type `S`.
     pub fn of<S: Standard>() -> Self {
-        Standards { pdfa: S::PDFA, pdfua: S::PDFUA, wtpdf: S::WTPDF }
+        Standards { pdfa: S::PDFA, pdfua: S::PDFUA, wtpdf: S::WTPDF, pdfx: S::PDFX }
     }
 
-    /// The standards that the file claims, one at a time: PDF/A, then PDF/UA, then WTPDF.
+    /// The standards that the file claims, one at a time: PDF/A, then PDF/UA, then WTPDF, then PDF/X.
     pub fn claims(self) -> impl Iterator<Item = StandardClaim> {
         [
             self.pdfa.map(|level| StandardClaim::PdfA(level.part())),
             self.pdfua.map(StandardClaim::PdfUa),
             self.wtpdf.map(StandardClaim::Wtpdf),
+            self.pdfx.map(StandardClaim::PdfX),
         ]
         .into_iter()
         .flatten()
     }
 }
 
-/// One standard that a file claims: a part of PDF/A or of PDF/UA, a conformance level of WTPDF.
+/// One standard that a file claims: a part of PDF/A, of PDF/UA or of PDF/X, a conformance level of WTPDF.
 /// It names the standard that a [`ConformanceError`] says refused a feature.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum StandardClaim {
@@ -312,6 +339,8 @@ pub enum StandardClaim {
     PdfUa(PdfUa),
     /// A conformance level of WTPDF 1.0.
     Wtpdf(Wtpdf),
+    /// A part of PDF/X.
+    PdfX(PdfX),
 }
 
 impl fmt::Display for StandardClaim {
@@ -320,6 +349,7 @@ impl fmt::Display for StandardClaim {
             StandardClaim::PdfA(part) => part.fmt(f),
             StandardClaim::PdfUa(part) => part.fmt(f),
             StandardClaim::Wtpdf(level) => level.fmt(f),
+            StandardClaim::PdfX(part) => part.fmt(f),
         }
     }
 }
@@ -365,6 +395,8 @@ pub enum Feature {
     /// The `/AFRelationship` values that PDF 2.0 adds to the ones of PDF/A-3: `EncryptedPayload`,
     /// `FormData` and `Schema`.
     AfRelationshipPdf2,
+    /// An annotation of a page. The writer has only links, which are actions too.
+    Annotations,
 }
 
 impl Feature {
@@ -386,6 +418,7 @@ impl Feature {
             Feature::StructureReferences => "structure element references",
             Feature::StructureDestinations => "a structure destination",
             Feature::AfRelationshipPdf2 => "the associated file relationship EncryptedPayload, FormData or Schema",
+            Feature::Annotations => "an annotation",
         }
     }
 
@@ -400,6 +433,7 @@ impl Feature {
             Feature::ViewerPrintOptions => Version::Pdf1_7,
             Feature::UnembeddedFont => Version::Pdf1_4,
             Feature::EmbeddedFiles => Version::Pdf1_4,
+            Feature::Annotations => Version::Pdf1_4,
             Feature::AssociatedFiles
             | Feature::StructureNamespaces
             | Feature::StructureTypes2
@@ -453,6 +487,13 @@ impl Feature {
             // 1.0, 8.4.5.5.1 says the same.
             StandardClaim::PdfUa(_) | StandardClaim::Wtpdf(_) => match self {
                 Feature::UnembeddedFont => Some("all fonts have to be embedded (ISO 14289, 7.21.4.2 and 8.4.5.5.1; WTPDF 1.0, 8.4.5.5.1)"),
+                _ => None,
+            },
+            // (the text of ISO 15930-7 was not at hand: these are the rules that the makers of tools for it state)
+            StandardClaim::PdfX(PdfX::X4) => match self {
+                Feature::UnembeddedFont => Some("all fonts have to be embedded (ISO 15930-7)"),
+                Feature::Annotations => Some("there are no actions, and annotations only outside of the bleed box (ISO 15930-7)"),
+                Feature::EmbeddedFiles => Some("a file for print has no embedded files (ISO 15930-7)"),
                 _ => None,
             },
         }
@@ -580,6 +621,11 @@ impl WriterConfig {
         self.standards.wtpdf
     }
 
+    /// The part of PDF/X that the file is written for, if it is.
+    pub fn pdfx(&self) -> Option<PdfX> {
+        self.standards.pdfx
+    }
+
     /// Whether the file has only ASCII bytes.
     pub fn ascii_only(&self) -> bool {
         self.resolved.ascii_only
@@ -637,6 +683,11 @@ impl<'a> DocumentContext<'a> {
     /// The conformance level of WTPDF 1.0 that the document claims, if it does.
     pub fn wtpdf(&self) -> Option<Wtpdf> {
         self.standards.wtpdf
+    }
+
+    /// The part of PDF/X that the document is written for, if it is.
+    pub fn pdfx(&self) -> Option<PdfX> {
+        self.standards.pdfx
     }
 
     /// Whether the file has only ASCII bytes.
@@ -726,8 +777,8 @@ ladder! {
 
 /// A standard that a document conforms to, as a type, for [`OutputProfile`].
 ///
-/// The standards of the crate are the levels of PDF/A, PDF/UA-1 and PDF/UA-2, and the conformance
-/// levels of WTPDF 1.0. A document that claims several of them at once (PDF/A-4f with PDF/UA-2,
+/// The standards of the crate are the levels of PDF/A, PDF/UA-1 and PDF/UA-2, the conformance
+/// levels of WTPDF 1.0 and PDF/X-4. A document that claims several of them at once (PDF/A-4f with PDF/UA-2,
 /// for example) has a profile type of its own that sets the constants of all of them.
 pub trait Standard {
     /// The level of PDF/A, if the standard is one.
@@ -736,6 +787,8 @@ pub trait Standard {
     const PDFUA: Option<PdfUa> = None;
     /// The conformance level of WTPDF 1.0, if the standard is one.
     const WTPDF: Option<Wtpdf> = None;
+    /// The part of PDF/X, if the standard is one.
+    const PDFX: Option<PdfX> = None;
 }
 
 /// No standard: only the version limits what the document may have.
@@ -755,7 +808,7 @@ impl AllowsObjectStreams for NoStandard {}
 /// The levels of PDF/A as types, for [`OutputProfile`]: `standard::Pdfa2b` is the type of
 /// `PdfALevel::Pdfa2b`.
 pub mod standard {
-    use super::{AllowsObjectStreams, AllowsXrefStreams, PdfALevel, PdfUa, Standard, Wtpdf};
+    use super::{AllowsObjectStreams, AllowsXrefStreams, PdfALevel, PdfUa, PdfX, Standard, Wtpdf};
 
     macro_rules! levels {
         ($($(#[$doc:meta])* $name:ident: $object_streams:tt;)*) => {$(
@@ -834,6 +887,20 @@ pub mod standard {
     }
     impl AllowsXrefStreams for WtpdfReuse {}
     impl AllowsObjectStreams for WtpdfReuse {}
+
+    /// PDF/X-4 (ISO 15930-7), with PDF 1.6.
+    ///
+    /// The writer identifies the file and refuses links, embedded files and fonts that are not embedded. That there is
+    /// an output intent (`OutputIntentSubtype::PdfX`), a title, the dates of the file and a trim box on every
+    /// page is up to the caller, and so is that every device colour is one of the output intent or has a default
+    /// colour space.
+    #[derive(Debug, Copy, Clone)]
+    pub enum Pdfx4 {}
+    impl Standard for Pdfx4 {
+        const PDFX: Option<PdfX> = Some(PdfX::X4);
+    }
+    impl AllowsXrefStreams for Pdfx4 {}
+    impl AllowsObjectStreams for Pdfx4 {}
 }
 
 /// How the bytes of the file may look, as a type, for [`OutputProfile`].
@@ -1058,6 +1125,12 @@ impl<V: AtLeast15, S: AllowsObjectStreams, E: AllowsBinary> OutputProfile<V, S, 
 /// // PDF/UA-1 is a standard of PDF 1.x
 /// let _ = OutputProfile::<V20, Pdfua1>::new();
 /// ```
+///
+/// ```compile_fail
+/// use lemon_pdf::conformance::{standard::Pdfx4, OutputProfile, V17};
+/// // PDF/X-4 is a standard of PDF 1.6
+/// let _ = OutputProfile::<V17, Pdfx4>::new();
+/// ```
 pub trait StandardFor<V: PdfVersion>: Standard {}
 
 macro_rules! standard_versions {
@@ -1082,6 +1155,7 @@ standard_versions! {
     Pdfua2: V20;
     WtpdfAccessibility: V20;
     WtpdfReuse: V20;
+    Pdfx4: V16;
 }
 
 impl<V: AtLeast14> StandardFor<V> for NoStandard {}
@@ -1304,16 +1378,17 @@ mod tests {
         assert_eq!(PdfUa::Part1.revision(), None);
         assert_eq!(PdfUa::Part2.to_string(), "PDF/UA-2");
         assert_eq!(Wtpdf::Accessibility.declaration(), "http://pdfa.org/declarations/wtpdf#accessibility1.0");
-        // the claims in the order that the errors check them: PDF/A, PDF/UA, WTPDF
+        // the claims in the order that the errors check them: PDF/A, PDF/UA, WTPDF, PDF/X
         let claims: Vec<String> = Standards {
             pdfa: Some(PdfALevel::Pdfa4f),
             pdfua: Some(PdfUa::Part2),
             wtpdf: Some(Wtpdf::Accessibility),
+            pdfx: Some(PdfX::X4),
         }
         .claims()
         .map(|claim| claim.to_string())
         .collect();
-        assert_eq!(claims, ["PDF/A-4f", "PDF/UA-2", "WTPDF 1.0 accessibility"]);
+        assert_eq!(claims, ["PDF/A-4f", "PDF/UA-2", "WTPDF 1.0 accessibility", "PDF/X-4"]);
     }
 
     #[test]

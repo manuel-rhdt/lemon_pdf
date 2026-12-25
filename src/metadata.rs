@@ -31,13 +31,14 @@ use std::str::FromStr;
 
 use crate::conformance::{PdfAPart, Standards};
 use crate::document::{DocumentInfo, Version};
-use crate::object::TextString;
+use crate::object::{Name, TextString};
 use crate::xmp::{escape, xml_text, Packet, TypeDescription, XmpMetadata};
 
 /// The metadata of a document. What is empty or `None` is not written.
 ///
 /// The writer adds `dc:format` (`application/pdf`) and the identification of the standards of the
-/// profile, and makes up nothing else: it does not read the clock.
+/// profile, and makes up nothing else: it does not read the clock. (The identification of PDF/X is also that of the
+/// document: `xmpMM:DocumentID`, a first version and the default rendition, and the metadata is as old as the file.)
 ///
 /// Characters that XML cannot have (most controls) are dropped, in the information dictionary too.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -82,6 +83,12 @@ pub struct DocumentMetadata {
     pub creator_tool: Option<String>,
     /// `pdf:Producer`: the program that wrote the PDF.
     pub producer: Option<String>,
+    /// `pdf:Trapped`: whether the pages were changed to hide that the plates of a press are not in register. A
+    /// PDF/X file has to say it, and says that they were not if this is `None`.
+    pub trapped: Option<bool>,
+    /// `xmpMM:DocumentID`: a URI that identifies the document, like `uuid:` and a UUID. A PDF/X file has to
+    /// have one, and gets one that is made of the hash of its content if this is `None`.
+    pub document_id: Option<String>,
     /// Properties that are not among the fields above.
     pub extensions: Vec<XmpSchema>,
 }
@@ -676,6 +683,16 @@ fn check_name(name: &str) -> Result<(), MetadataError> {
     }
 }
 
+/// The namespace of XMP Media Management.
+const XMP_MM: (&str, &str) = ("xmpMM", "http://ns.adobe.com/xap/1.0/mm/");
+
+/// A UUID of version 8 (RFC 9562: made in a way of its own) as the URI that XMP has for it.
+pub(crate) fn uuid(hash: u128) -> String {
+    let bits = hash & !(0xf << 76 | 0b11 << 62) | 8 << 76 | 0b10 << 62;
+    let digits = format!("{bits:032x}");
+    format!("uuid:{}-{}-{}-{}-{}", &digits[..8], &digits[8..12], &digits[12..16], &digits[16..20], &digits[20..])
+}
+
 const XMPIDQ: (&str, &str) = ("xmpidq", "http://ns.adobe.com/xmp/Identifier/qual/1.0/");
 
 /// The schemas whose properties are predefined: the prefix, the namespace and the properties that
@@ -717,8 +734,8 @@ const RESERVED_NAMESPACES: [&str; 9] = [
 ];
 /// `pdfaid` and the schemas of PDF/A extensions, and `pdfuaid`.
 const RESERVED_NAMESPACE_STARTS: [&str; 2] = ["http://www.aiim.org/pdfa/ns/", "http://www.aiim.org/pdfua/ns/"];
-const RESERVED_PREFIXES: [&str; 11] = [
-    "x", "rdf", "xmpidq", "pdfd", "pdfaid", "pdfuaid", "pdfaExtension", "pdfaSchema", "pdfaProperty", "pdfaType", "pdfaField",
+const RESERVED_PREFIXES: [&str; 12] = [
+    "x", "rdf", "xmpidq", "pdfxid", "pdfd", "pdfaid", "pdfuaid", "pdfaExtension", "pdfaSchema", "pdfaProperty", "pdfaType", "pdfaField",
 ];
 
 /// All of `items` in one string. The separator is a comma, or a semicolon if there is a comma in
@@ -731,7 +748,14 @@ fn joined(items: &[String]) -> Option<String> {
 impl DocumentMetadata {
     /// The XMP packet for a file that claims `standards`.
     pub fn to_xml(&self, standards: Standards) -> Result<String, MetadataError> {
+        let pdfx = standards.pdfx.is_some();
+        let trapped = self.trapped.or(pdfx.then_some(false));
         let mut packet = Packet::default();
+        if trapped.is_some() && standards.pdfa.is_some_and(|level| !level.part().is_pdf2()) {
+            // (the schema of XMP 2005, which PDF/A knows, does not have the property)
+            let property = ["Trapped", "Text", "internal", "Whether the document has been trapped"].map(str::to_owned);
+            packet.describe_schema("Adobe PDF schema", "http://ns.adobe.com/pdf/1.3/", "pdf", &[property], &[]);
+        }
         packet.text("dc:format", "application/pdf");
         for (tag, text) in [("dc:title", &self.title), ("dc:description", &self.description), ("dc:rights", &self.rights)] {
             text.check()?;
@@ -760,7 +784,8 @@ impl DocumentMetadata {
             ("xmp:CreatorTool", self.creator_tool.clone()),
             ("xmp:CreateDate", self.creation_date.as_ref().map(Date::to_string)),
             ("xmp:ModifyDate", self.modification_date.as_ref().map(Date::to_string)),
-            ("xmp:MetadataDate", self.metadata_date.as_ref().map(Date::to_string)),
+            ("xmp:MetadataDate", self.metadata_date.as_ref().or(self.modification_date.as_ref().filter(|_| pdfx)).map(Date::to_string)),
+            ("pdf:Trapped", trapped.map(|trapped| if trapped { "True" } else { "False" }.to_owned())),
         ];
         for (tag, text) in texts {
             if let Some(text) = text {
@@ -771,8 +796,50 @@ impl DocumentMetadata {
             packet.namespace(XMPIDQ.0, XMPIDQ.1);
         }
         packet.identifiers(self.identifiers.iter().map(|identifier| (identifier.value.as_str(), identifier.scheme.as_deref())));
+        self.write_media_management(&mut packet, pdfx)?;
         self.write_extensions(&mut packet, standards)?;
         Ok(packet.finish(standards))
+    }
+
+    /// The schema of XMP Media Management among the extensions.
+    fn own_media_management(&self) -> Option<&XmpSchema> {
+        self.extensions.iter().find(|schema| schema.namespace == XMP_MM.1)
+    }
+
+    /// Whether the metadata says which document it is, in the field or in an extension.
+    pub(crate) fn has_document_id(&self) -> bool {
+        let own = self.own_media_management();
+        self.document_id.is_some() || own.is_some_and(|schema| schema.properties.iter().any(|property| property.name == "DocumentID"))
+    }
+
+    /// The identification of the document: the field, and for PDF/X the version and the rendition. What the
+    /// extensions have of the same schema is not written twice.
+    fn write_media_management(&self, packet: &mut Packet, pdfx: bool) -> Result<(), MetadataError> {
+        let own = self.own_media_management();
+        let prefix = own.map_or(XMP_MM.0, |schema| schema.prefix.as_str());
+        let mut declared = own.is_some();
+        for (name, text) in [
+            ("DocumentID", self.document_id.as_deref()),
+            ("VersionID", pdfx.then_some("1")),
+            ("RenditionClass", pdfx.then_some("default")),
+        ] {
+            let Some(text) = text else { continue };
+            if own.is_some_and(|schema| schema.properties.iter().any(|property| property.name == name)) {
+                if name == "DocumentID" {
+                    return Err(MetadataError::Duplicate(format!("{prefix}:{name}")));
+                }
+                continue;
+            }
+            if !declared {
+                if self.extensions.iter().any(|schema| schema.prefix == prefix) {
+                    return Err(MetadataError::Duplicate(prefix.to_owned()));
+                }
+                packet.namespace(prefix, XMP_MM.1);
+                declared = true;
+            }
+            packet.text(&format!("{prefix}:{name}"), text);
+        }
+        Ok(())
     }
 
     fn write_extensions(&self, packet: &mut Packet, standards: Standards) -> Result<(), MetadataError> {
@@ -864,6 +931,12 @@ impl DocumentMetadata {
         .filter(|(key, _)| version < Version::Pdf2_0 || matches!(*key, "CreationDate" | "ModDate"))
         .filter_map(|(key, value)| Some((key.to_owned(), TextString(value?))))
         .collect()
+    }
+
+    /// `Trapped` of the information dictionary, which is a name and not a text. PDF 2.0 deprecates it.
+    pub(crate) fn trapped_entry(&self, version: Version, standards: Standards) -> Option<Name> {
+        let trapped = self.trapped.or(standards.pdfx.map(|_| false)).filter(|_| version < Version::Pdf2_0)?;
+        Some(Name::from(if trapped { "True" } else { "False" }))
     }
 }
 

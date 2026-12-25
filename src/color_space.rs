@@ -1,11 +1,14 @@
-//! CIE-based colour spaces (ISO 32000-1, 8.6.5) that are named in the resources of a page: colours
-//! that mean the same on every device, whatever the gamut of the device is.
+//! Colour spaces that are named in the resources of a page: the CIE-based ones (ISO 32000-1, 8.6.5), whose
+//! colours mean the same on every device, whatever the gamut of the device is, and separations (8.6.6.4), which
+//! are single inks.
 
 use crate as lemon_pdf;
 use lemon_pdf_derive::PdfFormat as DerivePdfFormat;
 
-use crate::object::{IndirectReference, Precise};
+use crate::image::ColorSpace;
+use crate::object::{Formatter, IndirectReference, Name, PdfFormat, Precise};
 use crate::output_intent::IccProfileDict;
+use crate::shading::{Color, ExponentialFunction, Function};
 use crate::stream::Stream;
 
 /// The D50 white point of CIELAB (the one that CSS uses for `lab()` and `lch()`).
@@ -108,6 +111,56 @@ impl CalRgbColorSpace {
 #[rename("ICCBased")]
 pub struct IccBasedColorSpace(pub IndirectReference<Stream<IccProfileDict>>);
 
+/// A separation (`[/Separation name alternate function]`, ISO 32000-1, 8.6.6.4): one ink that a colour has an amount
+/// of (the tint, from 0 to 1). A device without the ink shows the colour that `tint_transform` gives in
+/// the `alternate` space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeparationColorSpace {
+    /// The name of the ink. `All` is every ink that there is, and `None` is one that is not printed.
+    pub name: Name,
+    pub alternate: ColorSpace,
+    /// From the tint to the components of the alternate space.
+    pub tint_transform: Function,
+}
+
+impl SeparationColorSpace {
+    /// The ink `name`, whose full tint looks like `full`. The tints between are mixed with white.
+    pub fn new(name: impl Into<Name>, full: impl Color) -> Self {
+        fn space<C: Color>(_: &C) -> ColorSpace {
+            C::SPACE
+        }
+        let alternate = space(&full);
+        let none = if alternate == ColorSpace::DeviceCMYK { 0.0 } else { 1.0 };
+        let full = full.components();
+        SeparationColorSpace {
+            name: name.into(),
+            alternate,
+            tint_transform: Function::Exponential(ExponentialFunction::between(vec![none; full.len()], full)),
+        }
+    }
+
+    /// The registration colour, which is on the plate of every ink, whatever the inks are: the colour of cut and
+    /// registration marks. It looks like `full` where there are no plates (black, in the space of the output).
+    pub fn registration(full: impl Color) -> Self {
+        Self::new("All", full)
+    }
+}
+
+impl PdfFormat for SeparationColorSpace {
+    fn write(&self, output: &mut Formatter) -> std::io::Result<()> {
+        use std::io::Write;
+        write!(output, "[")?;
+        Name::from_static("Separation").write(output)?;
+        write!(output, " ")?;
+        self.name.write(output)?;
+        write!(output, " ")?;
+        self.alternate.write(output)?;
+        write!(output, " ")?;
+        self.tint_transform.write(output)?;
+        write!(output, "]")
+    }
+}
+
 /// The device colour spaces that a page can redefine (`DefaultGray`, `DefaultRGB`, `DefaultCMYK`,
 /// ISO 32000-1, 8.6.5.6): every device colour of the page is then read in the space that was set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +186,13 @@ pub enum ColorSpaceResource {
     Lab(LabColorSpace),
     CalRgb(CalRgbColorSpace),
     IccBased(IccBasedColorSpace),
+    Separation(SeparationColorSpace),
+}
+
+impl From<SeparationColorSpace> for ColorSpaceResource {
+    fn from(space: SeparationColorSpace) -> Self {
+        ColorSpaceResource::Separation(space)
+    }
 }
 
 impl From<LabColorSpace> for ColorSpaceResource {
